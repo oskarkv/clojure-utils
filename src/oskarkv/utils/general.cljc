@@ -618,6 +618,7 @@
   [elements]
   (if (vector? elements)
     (elements (rand-int (count elements)))
+    ;; seq because nth is not suppored on maps.
     (rand-nth (seq elements))))
 
 (defn random-elements

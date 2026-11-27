@@ -603,15 +603,25 @@
    the first element is the last reduction."
   (impl/reversed-reductions reductions*))
 
-(defn first-index
+(defn indices-of
+  "Returns the indices of the elements in `coll` that satisfies `pred`."
+  [pred coll]
+  (keep-indexed (fn [i val] (when (pred val) i)) coll))
+
+(defn indices-of-x
+  "Returns the indices of the elements in `coll` that equals `x`."
+  [x coll]
+  (keep-indexed (fn [i val] (when (= x val) i)) coll))
+
+(defn first-index-of
   "Returns the index of the first item in `coll` that satisfies `pred`."
   [pred coll]
-  (first (keep-indexed (fn [i val] (when (pred val) i)) coll)))
+  (first (indices-of pred coll)))
 
-(defn first-el-index
+(defn first-index-of-x
   "Returns the index of the first `x` in `coll`."
   [x coll]
-  (first (keep-indexed (fn [i val] (when (= x val) i)) coll)))
+  (first (indices-of-x x coll)))
 
 (defn random-element
   "Pick one element by random."

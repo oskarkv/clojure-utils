@@ -1,4 +1,5 @@
-{:deps
+{:paths ["src" "test"]
+ :deps
  {org.clojure/clojure {:mvn/version "1.12.3"}
   net.mikera/core.matrix {:local/root "/home/oskar/code/core.matrix"}
   com.rpl/specter {:local/root "/home/oskar/code/specter"}
@@ -6,5 +7,7 @@
   tools.macro/tools.macro {:local/root "/home/oskar/code/tools.macro"}
   org.clojure/core.match {:mvn/version "1.1.0"}
   fipp/fipp {:mvn/version "0.6.26"}
-  better-cond/better-cond {:mvn/version "2.1.5"}}
- :source-paths ["src"]}
+  better-cond/better-cond {:mvn/version "2.1.5"}
+  net.cgrand/macrovich {:mvn/version "0.2.2"}
+  }
+ }

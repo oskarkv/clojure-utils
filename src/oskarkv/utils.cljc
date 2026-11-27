@@ -1,13 +1,12 @@
 (ns oskarkv.utils
   (:require
-   #?@(:clj [[clojure.tools.macro]
+   #?@(:clj [[clojure.repl.deps :as deps]
+             [clojure.tools.macro]
              [net.cgrand.macrovich :refer [deftime]]])
    [better-cond.core :as bc]
-   [clojure.core.matrix :as m]
    [oskarkv.utils.impl :as impl]
    [fipp.edn :as pp]
    [com.rpl.specter :as s]
-   [clojure.repl.deps :as deps]
    [clojure.string :as str]
    [clojure.walk :as walk]
    [clojure.math :as math]
@@ -19,13 +18,16 @@
   (defmacro defalias
     "Create a new var, with the value of derefing the var named by
      `target-symbol`, in the current namespace, and copies the metadata of
-     `target-symbol`'s var."
+     `target-symbol`'s var, except for what identifies the target: its name,
+     namespace and source location, and `:dynamic` (the alias is not a dynamic
+     var). Returns the new var."
     [alias-symbol target-symbol]
     `(let [var# (var ~target-symbol)
            target-thing# @var#
-           meta# (meta var#)]
+           meta# (dissoc (meta var#) :name :ns :file :line :column :dynamic)]
        (def ~alias-symbol target-thing#)
-       (reset-meta! (var ~alias-symbol) meta#)))
+       (alter-meta! (var ~alias-symbol) merge meta#)
+       (var ~alias-symbol)))
 
   (defmacro alias-everything
     "Alias everything, except for symbols in `exclude` from the given
@@ -55,28 +57,36 @@
     [& forms]
     `(try ~@forms (catch ~(if (:ns &env) :default 'Exception) ~'e nil)))
 
+  (defn- condf-clauses
+    "The nested `if` forms of a `condf`, where the symbol `o` is bound to the
+     object."
+    [o pairs]
+    (cond
+      (empty? pairs) nil
+      (empty? (next pairs)) (first pairs)
+      :else `(if (~(first pairs) ~o)
+               ~(second pairs)
+               ~(condf-clauses o (nnext pairs)))))
+
   (defmacro condf
     "Takes an object `obj` and zero or more test-fn/expr `pairs`.
      Evaluates (test-fn `obj`) for each pair in order, and returns the
      expr of the pair if the test-fn returns logical true. A single
      default expression can follow the pairs, and its value will be
      returned if no clause matches. If no pair matches and there is no
-     default expression, returns `nil`."
+     default expression, returns `nil`. `obj` is evaluated once."
     {:style/indent 1}
     [obj & pairs]
-    (when pairs
-      (if (= (count pairs) 1)
-        (first pairs)
-        `(if (~(first pairs) ~obj)
-           ~(second pairs)
-           (condf ~obj ~@(next (next pairs))))))))
+    (let [o (gensym "obj")]
+      `(let [~o ~obj]
+         ~(condf-clauses o pairs)))))
 
 ;;;; Specter
 
 (deftime
   (defmacro recursive-search-path [args must-arg result-path]
     `(s/recursive-path ~args p#
-       (s/cond-path [#((every-pred ifn? coll?) %) (s/must ~must-arg)]
+       (s/cond-path [#(and (ifn? %) (coll? %)) (s/must ~must-arg)]
                     (s/multi-path ~result-path [s/ALL p#])
                     coll? [s/ALL p#]
                     s/STOP))))
@@ -613,7 +623,7 @@
   ;; ============================================================================
   ;; The whole thing
 
-  (defn expand
+  (defn- expand
     "Expands a threading form. `init` is the first argument of the macro and
      `forms` are the rest. `cfg` is a map with these keys:
 
@@ -628,7 +638,7 @@
       (fuse-transducers cfg)
       (emit cfg init)))
 
-  (defn expand-fn
+  (defn- expand-fn
     "Expands a `fn` macro: a function of one argument, which is named `$`. `cfg`
      is as for `expand`."
     [cfg body]
@@ -744,8 +754,12 @@
 
 ;;;; General
 
-(defn reload-deps []
-  (deps/sync-deps))
+#?(:clj
+   (defn reload-deps
+     "Adds the libs in `deps.edn` that are not yet on the classpath, with
+      `clojure.repl.deps/sync-deps`. Meant to be called from a REPL."
+     []
+     (deps/sync-deps)))
 
 (defalias invert-map set/map-invert)
 
@@ -772,15 +786,11 @@
      (def empty-queue clojure.lang.PersistentQueue/EMPTY)
 
      (defn transduce*
-       "Like transduce, but can take multiple collections (and the xform are
-        supposed to accept multiple values)."
-       ([xform f coll] (transduce xform f (f) coll))
-       ([xform f init coll]
-        (let [f (xform f)
-              ret (if (instance? clojure.lang.IReduceInit coll)
-                    (.reduce ^clojure.lang.IReduceInit coll f init)
-                    (clojure.core.protocols/coll-reduce coll f init))]
-          (f ret)))
+       "Like `transduce`, but can take more than one collection, in which case
+        `xform` must accept that many values per step, as `map` does, and
+        `init` is required."
+       ([xform f coll] (transduce xform f coll))
+       ([xform f init coll] (transduce xform f init coll))
        ([xform f init coll & more]
         (let [iter (clojure.lang.TransformerIterator/createMulti
                     xform
@@ -789,46 +799,42 @@
             (if (.hasNext iter)
               (let [ret (f ret (.next iter))]
                 (if (reduced? ret)
-                  @ret
+                  (f @ret)
                   (recur ret)))
-              ret)))))
+              (f ret))))))
 
      (defn into*
-       "Like into, but can take multiple collections (and the xform are
-        supposed to accept multiple values)."
+       "Like `into`, but can take more than one collection, in which case
+        `xform` must accept that many values per step, as `map` does. The
+        result has the metadata of `to`."
        ([] [])
        ([to] to)
-       ([to from]
-        (if (instance? clojure.lang.IEditableCollection to)
-          (with-meta (persistent! (reduce conj! (transient to) from)) (meta to))
-          (reduce conj to from)))
-       ([to xform from]
-        (if (instance? clojure.lang.IEditableCollection to)
-          (let [tm (meta to)
-                rf (fn
-                     ([coll] (-> (persistent! coll) (with-meta tm)))
-                     ([coll v] (conj! coll v)))]
-            (transduce xform rf (transient to) from))
-          (transduce xform conj to from)))
+       ([to from] (into to from))
+       ([to xform from] (into to xform from))
        ([to xform from & more]
         (let [iter (clojure.lang.TransformerIterator/createMulti
                     xform
                     (map #(clojure.lang.RT/iter %) (cons from more)))]
-          (loop [trans (transient to)]
-            (if (.hasNext iter)
-              (recur (conj! trans (.next iter)))
-              (persistent! trans))))))
+          (if (instance? clojure.lang.IEditableCollection to)
+            (loop [trans (transient to)]
+              (if (.hasNext iter)
+                (recur (conj! trans (.next iter)))
+                (with-meta (persistent! trans) (meta to))))
+            (loop [coll to]
+              (if (.hasNext iter)
+                (recur (conj coll (.next iter)))
+                coll))))))
 
      (defn empty*
-       "Like `clojure.core/empty`, but returns a vector instead of a list for
-        MapEntries."
+       "Like `clojure.core/empty`, but returns an empty vector for MapEntries
+        (where `empty` returns nil), so that they can be rebuilt with `conj`."
        [coll]
        (if (instance? clojure.lang.MapEntry coll) [] (empty coll)))
 
      (defn array?
        "Returns `true` if `x` is a Java array."
        [x]
-       (.isArray (class x)))
+       (and (some? x) (.isArray (class x))))
 
      (let [reducer (fn [walker f state tree]
                      (reduce
@@ -854,10 +860,10 @@
           walked, each time f is called the last state is passed to it. `state`
           is the initial state."
          [f state tree]
-         (let [[new-state new-tree] (f state tree)
-               new-tree (if (seq? new-tree) (reverse new-tree) new-tree)]
+         (let [[new-state new-tree] (f state tree)]
            (if (coll? new-tree)
-             (reducer prewalk-with-state f new-state new-tree)
+             (let [[s t] (reducer prewalk-with-state f new-state new-tree)]
+               [s (if (seq? t) (reverse t) t)])
              [new-state new-tree]))))
      ))
 
@@ -895,25 +901,27 @@
   [x]
   (not (coll? x)))
 
-(defmacro condp*
-  "Like `condp` but the predicate takes the arguments in the reverse
-   order."
-  {:style/indent 2}
-  [pred & args]
-  `(condp (flip ~pred) ~@args))
+(deftime
+  (defmacro condp*
+    "Like `condp` but the predicate takes the arguments in the reverse
+     order."
+    {:style/indent 2}
+    [pred & args]
+    `(condp (flip ~pred) ~@args)))
 
 (defn ffilter
-  "Like (first (filter `pred` `coll`)."
+  "Like (first (filter `pred` `coll`))."
   [pred coll]
   (first (filter pred coll)))
 
 (defn fmap
-  "Applies `f` to the vals in `m` and returns a map. If `colls` are
-   provided, applies `f` to the vals in `m` and the items from `colls` in
-   parallel, as with `clojure.core/map`, but keep in mind that the order
-   of the map elements is unreliable."
-  ;; TODO with just one collection, vectors remain vectors, but not with
-  ;; more collections!
+  "Applies `f` to the vals in `m` and returns a map with the same keys. If
+   `colls` are provided, applies `f` to the vals in `m` and the items from
+   `colls` in parallel, as with `clojure.core/map`, but keep in mind that the
+   order of the map elements is unreliable. With one collection this is
+   `update-vals`, so the metadata of `m` is kept, and so is its type if it is
+   a hash map, an array map or a vector. With more collections the result is
+   a new hash map."
   ([f m] (update-vals m f))
   ([f m & colls] (zipmap (keys m) (apply map f (vals m) colls))))
 
@@ -938,9 +946,10 @@
     [state (persistent! acc)]))
 
 (defn fmap-with-state
-  "Maps f over the values of m, threading state through the applications. f should
-   be a function of [state item], and return the new state and new item.
-   Returns [new-state new-m]."
+  "Maps `f` over the values of `m`, threading state through the
+   applications. `f` should be a function of [state item], and return the
+   new state and new item. Returns [new-state new-m], where `new-m` is a
+   hash map."
   [f state m]
   (let [[state vals*] (map-with-state f state (vals m))]
     [state (zipmap (keys m) vals*)]))
@@ -953,12 +962,13 @@
 
 
 (defn keepcat
-  "Returns the result of applying concat to the result of applying
-   `keeps` to f and colls.  Thus function f should return a collection.
-   Returns transducer when no collections are provided"
-  ([f] (comp (keep f) cat))
+  "Like `mapcat`, but discards the nils in the collections that `f`
+   returns, the way `keep` discards nil results. Thus `f` should return
+   a collection (or nil). Can take more than one coll, as with `map`.
+   Returns a transducer when no collections are provided."
+  ([f] (comp (mapcat f) (remove nil?)))
   ([f & colls]
-   (apply concat (apply keeps f colls))))
+   (remove nil? (apply mapcat f colls))))
 
 (defn flatten-all
   "Like `flatten`, but also flattens sets and maps."
@@ -1005,8 +1015,8 @@
                 form))
 
 (defn removev
-  "Returns a vector of the items in coll for which (pred item) returns
-   logical false. pred must be free of side-effects."
+  "Returns a vector of the items in `coll` for which (`pred` item) returns
+   logical false."
   [pred coll]
   (filterv (complement pred) coll))
 
@@ -1020,16 +1030,16 @@
    (into #{} (apply map f c1 c2 more))))
 
 (defn filters
-  "Returns a set of the items in coll for which (pred item) returns
-   logical true. pred must be free of side-effects."
-  ([pred coll]
-   (into #{} (filter pred) coll)))
+  "Returns a set of the items in `coll` for which (`pred` item) returns
+   logical true."
+  [pred coll]
+  (into #{} (filter pred) coll))
 
 (defn removes
-  "Returns a set of the items in coll for which (pred item) returns
-   logical false. pred must be free of side-effects."
-  ([pred coll]
-   (into #{} (remove pred) coll)))
+  "Returns a set of the items in `coll` for which (`pred` item) returns
+   logical false."
+  [pred coll]
+  (into #{} (remove pred) coll))
 
 #?(:clj
    (do
@@ -1099,7 +1109,7 @@
 (defn iterate-some
   "Like `iterate`, but stops when `f` returns nil."
   [f x]
-  (take-while some? (iterate #(when % (f %)) x)))
+  (take-while some? (iterate f x)))
 
 (defn pair-cycle
   "Returns ((n1 n2) (n2 n3) ... (nn n1)) for input (n1 n2 ... nn)."
@@ -1110,9 +1120,10 @@
   "Like `take`, but the first argument is a seq of numbers. Returns a seq
    of seqs of elements from `coll`."
   [[n & ns] coll]
-  (when n
-    (cons (take n coll)
-          (takes ns (drop n coll)))))
+  (lazy-seq
+   (when n
+     (cons (take n coll)
+           (takes ns (drop n coll))))))
 
 (defn take-while-pairs
   "Returns a lazy sequence of successive items from `coll` while (`pred`
@@ -1135,7 +1146,7 @@
    interleaving starts with a run of elements from seq-a."
   [a b]
   (let [ib (inc b)
-        n (int (/ a ib))
+        n (quot a ib)
         left (rem a ib)]
     (concat (repeat left (inc n))
             (repeat (- ib left) n))))
@@ -1204,15 +1215,15 @@
   vals
   zip)
 
-(defn repeatedlyv [n f]
+(defn repeatedlyv
+  "Like `repeatedly`, but returns a vector."
+  [n f]
   (vec (repeatedly n f)))
 
 (defn nextv
-  "Returns a (vec (next v)) if (next v) is not nil, else nil."
+  "Returns (vec (next coll)) if (next coll) is not nil, else nil."
   [coll]
-  (let [n (next coll)]
-    (cond-> n
-      (seq n) vec)))
+  (some-> (next coll) vec))
 
 (defn lastv
   "Returns the last element of `v`, a vector. More efficient than `last`
@@ -1221,27 +1232,35 @@
   (v (dec (count v))))
 
 (defn transpose
-  "Transposes `matrix`. `matrix` can be any collection of collections."
+  "Transposes `matrix`. `matrix` can be any collection of collections.
+   Returns [] if `matrix` is empty."
   [matrix]
-  (apply zipv matrix))
+  (if (seq matrix) (apply zipv matrix) []))
 
 (defn splitr
-  "Like `clojure.string.split` but splits from the right."
+  "Like `clojure.string/split`, but with a positive `limit` it splits from
+   the right: at most `limit` parts are returned, and it is the leftmost
+   separators that are left in place, inside the first part. Otherwise it is
+   the same as `clojure.string/split`. Throws an exception if `re` matches
+   zero-width strings, since then the parts and the separators don't line
+   up."
   ([s re]
    (str/split s re))
   ([s re limit]
    (if (<= limit 0)
-     (str/split s re)
-     (let [joins (re-seq re s)
-           splits (str/split s re)
-           n (count splits)
-           limit (min limit n)
-           replace-count (- (count splits) limit)]
-       (if (== limit n)
-         (str/split s re)
-         (into [(interleave-str (take (inc replace-count) splits)
-                                (concat (take replace-count joins) [""]))]
-               (take-last (dec limit) splits)))))))
+     (str/split s re limit)
+     (let [splits (str/split s re -1)
+           joins (map #(if (string? %) % (first %)) (re-seq re s))
+           n (count splits)]
+       (when-not (= (count joins) (dec n))
+         (throw (ex-info "splitr can't split on a regex that matches zero-width"
+                         {:s s :re re})))
+       (if (<= n limit)
+         splits
+         (let [head-count (- n (dec limit))]
+           (into [(interleave-str (take head-count splits)
+                                  (concat (take (dec head-count) joins) [""]))]
+                 (drop head-count splits))))))))
 
 (letfn [(rec [parents-fn xs]
           (when-let [ps (seq (mapcat parents-fn xs))]
@@ -1255,17 +1274,20 @@
 
 (defn dissoc-in
   "Dissociates the value from an associative structure `m` at the given
-   path. If the last structure is not a map, `nil` will be associated
-   with the index that should be dissociated. Can take multiple path
-   vectors to dissociate multiple values."
+   path. If the last structure is a vector, `nil` will be associated with
+   the index that should be dissociated. If the path does not lead to
+   anything that can be dissociated, `m` is returned unchanged. Can take
+   multiple path vectors to dissociate multiple values."
   ([m [k & ks]]
-   (letfn [(polymorphic-dissoc [m k]
-             (if (map? m)
-               (dissoc m k)
-               (assoc m k nil)))]
-     (if-let [inner (and ks (get m k))]
-       (assoc m k (dissoc-in inner ks))
-       (polymorphic-dissoc m k))))
+   (if ks
+     (let [inner (get m k)]
+       (if (associative? inner)
+         (assoc m k (dissoc-in inner ks))
+         m))
+     (cond
+       (map? m) (dissoc m k)
+       (and (vector? m) (contains? m k)) (assoc m k nil)
+       :else m)))
   ([m path & more]
    (reduce dissoc-in (dissoc-in m path) more)))
 
@@ -1273,28 +1295,36 @@
   "Like `assoc-in`, but can take more path-value pairs."
   ([m ks v] (assoc-in m ks v))
   ([m ks v & kvs]
-   (cond->$ (assoc-in m ks v)
-     kvs (apply assoc-ins $ kvs))))
+   (when (odd? (count kvs))
+     (throw (ex-info "assoc-ins takes pairs of a path and a value" {:kvs kvs})))
+   (reduce (fn [m [ks v]] (assoc-in m ks v))
+           (assoc-in m ks v)
+           (partition 2 kvs))))
 
 (defn move-in
   "Moves the value in an associative structure `m` at `from-path` (a
-   sequence of keys) to `to-path` (a sequences of keys)."
+   sequence of keys) to `to-path` (a sequence of keys). If the paths are
+   equal, `m` is returned unchanged."
   [m from-path to-path]
-  (-> m
-    (assoc-in to-path (get-in m from-path))
-    (dissoc-in from-path)))
+  (if (= from-path to-path)
+    m
+    (-> m
+      (assoc-in to-path (get-in m from-path))
+      (dissoc-in from-path))))
 
 (defn move
   "Moves the value in an associative structure `m` at key `from` to key
-   `to`."
+   `to`. If the keys are equal, `m` is returned unchanged."
   [m from to]
-  (-> m
-    (assoc to (m from))
-    (dissoc from)))
+  (if (= from to)
+    m
+    (-> m
+      (assoc to (get m from))
+      (dissoc from))))
 
 (defn swap-in
   "Swaps the values in an associative structure `m` at `path1` and
-   `path2` (sequenceses of keys)."
+   `path2` (sequences of keys)."
   [m path1 path2]
   (-> m
     (assoc-in path1 (get-in m path2))
@@ -1303,7 +1333,7 @@
 (defn swap
   "Swaps the values at keys `k1` and `k2` in `m`."
   [m k1 k2]
-  (-> m (assoc k1 (m k2)) (assoc k2 (m k1))))
+  (-> m (assoc k1 (get m k2)) (assoc k2 (get m k1))))
 
 (defn vector*
   "Like `list*`, but returns a vector."
@@ -1327,14 +1357,14 @@
   (impl/reversed-reductions reductions*))
 
 (defn indices-of
-  "Returns the indices of the elements in `coll` that satisfies `pred`."
+  "Returns the indices of the elements in `coll` that satisfy `pred`."
   [pred coll]
-  (keep-indexed (fn [i val] (when (pred val) i)) coll))
+  (keep-indexed (fn [i item] (when (pred item) i)) coll))
 
 (defn indices-of-x
-  "Returns the indices of the elements in `coll` that equals `x`."
+  "Returns the indices of the elements in `coll` that equal `x`."
   [x coll]
-  (keep-indexed (fn [i val] (when (= x val) i)) coll))
+  (keep-indexed (fn [i item] (when (= x item) i)) coll))
 
 (defn first-index-of
   "Returns the index of the first item in `coll` that satisfies `pred`."
@@ -1347,24 +1377,24 @@
   (first (indices-of-x x coll)))
 
 (defn random-element
-  "Pick one element by random."
+  "Picks one element of `elements` randomly. Returns nil if there are none."
   [elements]
-  (if (vector? elements)
-    (elements (rand-int (count elements)))
-    ;; seq because nth is not suppored on maps.
-    (rand-nth (seq elements))))
+  (when (seq elements)
+    ;; seq because nth is not supported on maps and sets.
+    (rand-nth (if (vector? elements) elements (seq elements)))))
 
 (defn random-elements
   "Returns `ratio` of the elements in `elements`, randomly."
   [ratio elements]
   (takev (math/round (* ratio (count elements)))
-         (shuffle elements)))
+         (shuffle (vec elements))))
 
 (defn infinite-shuffle
   "Returns the concatenation of (shuffle `coll`) and (infinite-shuffle
-   `coll`)."
+   `coll`), or nil if `coll` is empty."
   [coll]
-  (lazy-cat (shuffle coll) (infinite-shuffle coll)))
+  (when (seq coll)
+    (lazy-cat (shuffle coll) (infinite-shuffle coll))))
 
 (defn infinite-random-seq
   "Returns a lazy seq of elements taken randomly from `coll`."
@@ -1373,20 +1403,21 @@
         n (count v)]
     (repeatedly #(nth v (rand-int n)))))
 
-(letfn [(all-pairs* [f]
-          (fn [coll]
-            (loop [pairs #{} left coll]
-              (if-let [rst (next left)]
-                (recur (into pairs (map #(f (first left) %)) rst) (rest left))
-                pairs))))]
-  (defn all-pairs
-    "Returns a set of all possible pairs (vectors) of items in `coll`."
-    [coll]
-    ((all-pairs* vector) coll))
-  (defn all-set-pairs
-    "Returns a set of all possible pairs (sets) of items in `coll`."
-    [coll]
-    ((all-pairs* hash-set) coll)))
+(defn- all-pairs* [f coll]
+  (loop [pairs #{} left coll]
+    (if-let [rst (next left)]
+      (recur (into pairs (map #(f (first left) %)) rst) (rest left))
+      pairs)))
+
+(defn all-pairs
+  "Returns a set of all possible pairs (vectors) of items in `coll`."
+  [coll]
+  (all-pairs* vector coll))
+
+(defn all-set-pairs
+  "Returns a set of all possible pairs (sets) of items in `coll`."
+  [coll]
+  (all-pairs* hash-set coll))
 
 (defn call-times
   "Calls `f` on `args`, then again on the result, and so on, `n` times."
@@ -1401,17 +1432,22 @@
 
 (defn rec==
   "Returns true if the elements of two or more nested data structures are
-   equal, and uses `==` if the elements are numbers."
-  ([x] true)
+   equal, and uses `==` if the elements are numbers. Sequential collections
+   are compared by position and maps by key (the keys are looked up, so they
+   are compared with `=`). Other collections are compared with `=`."
+  ([_] true)
   ([x y]
-   (cond (and (number? x) (number? y)) (== x y)
-         (and (coll? x) (coll? y)) (and (== (count x) (count y))
-                                        (every? true? (map rec== x y)))
-         :else (= x y)))
+   (cond
+     (and (number? x) (number? y)) (== x y)
+     (and (sequential? x) (sequential? y))
+     (and (= (count x) (count y))
+          (every? true? (map rec== x y)))
+     (and (map? x) (map? y))
+     (and (= (count x) (count y))
+          (every? (fn [[k v]] (and (contains? y k) (rec== v (get y k)))) x))
+     :else (= x y)))
   ([x y & more]
-   (if (rec== x y)
-     (apply rec== x (first more) (rest more))
-     false)))
+   (and (rec== x y) (apply rec== x more))))
 
 (defn not==
   "The complement of `==`."
@@ -1419,7 +1455,7 @@
   (not (apply == args)))
 
 (defn flip
-  "Returns a new function that like `f` but has the order of the first and
+  "Returns a new function that is like `f` but has the order of the first and
    second argument flipped."
   [f]
   (fn
@@ -1427,7 +1463,7 @@
     ([x y & more] (apply f y x more))))
 
 (defn flips
-  "Returns a new function that like `f` but has the order the arguments
+  "Returns a new function that is like `f` but has the order of the arguments
    reversed."
   [f]
   (comp (partial apply f) reverse list))
@@ -1473,16 +1509,24 @@
           (.withoutPadding)
           (.encodeToString bytes))))))
 
+(defn- empty-map
+  "An empty map to collect results in, of the same type as `m` and with its
+   metadata. It is a hash map if `m` is nil or a record, which can't be
+   emptied."
+  [m]
+  (if (or (nil? m) (record? m)) {} (empty m)))
+
 (defn filter-vals
   "Returns a new map that is `m` with only the entries whose values
-   satisfy `pred`."
+   satisfy `pred`. The new map has the type and the metadata of `m`."
   [pred m]
-  (into {} (filter (comp pred val)) m))
+  (into (empty-map m) (filter (comp pred val)) m))
 
 (defn remove-vals
-  "Removes entries from `m` (a map) where the value satisfies `pred`."
+  "Removes entries from `m` (a map) where the value satisfies `pred`. The
+   new map has the type and the metadata of `m`."
   [pred m]
-  (into {} (remove (comp pred val)) m))
+  (into (empty-map m) (remove (comp pred val)) m))
 
 (defn remove-map-nils
   "Removes the entries from `m` that have the value `nil`."
@@ -1499,49 +1543,64 @@
   [& args]
   (dorun (apply map args)))
 
+;; `s/walker` does not walk down into a match, so the two paths below are
+;; recursive. `s/continue-then-stay` transforms the children of a match
+;; first, then the match itself, so the inner collections are already
+;; vectors when the outer one is turned into a vector.
+
+(def ^:private seqs-down
+  (s/recursive-path [] p
+    (s/cond-path seq? (s/continue-then-stay s/ALL p)
+                 coll? [s/ALL p])))
+
+(def ^:private colls-down
+  (s/recursive-path [] p
+    (s/cond-path coll? (s/continue-then-stay s/ALL p))))
+
 (defn vectorize
-  "Turns all sequences in `form` into vectors."
+  "Turns all sequences in `form`, at any depth, into vectors. Other
+   collections are kept, but any sequences inside them are turned into
+   vectors."
   [form]
-  (s/transform (s/walker seq?) vec form))
+  (s/transform seqs-down vec form))
 
 (defn vectorize-all
-  "Turns all collections in `form` into vectors."
+  "Turns all collections in `form`, at any depth, into vectors. A map
+   becomes a vector of its entries, which are also vectors."
   [form]
-  (s/transform (s/walker coll?) vec form))
+  (s/transform colls-down vec form))
 
 (defn reject-indices
   "Returns a vector that is like `coll` but with the elements at `indices`
    removed."
   [coll indices]
   (let [iset (set indices)]
-    (vec (keep-indexed (fn [i x] (if-not (iset i) x)) coll))))
+    (into []
+          (comp (map-indexed vector)
+                (remove #(contains? iset (first %)))
+                (map second))
+          coll)))
 
 (defn reject-keys
   "Removes the keys in `keyseq` from `m`."
   [m keyseq]
-  (select-keys m (remove (set keyseq) (keys m))))
+  (apply dissoc m keyseq))
 
 (defn replace-keys
-  "For any key in `m`, replaces it with (`rmap` key) if it exists in `rmap`."
+  "For any key in `m`, replaces it with (`rmap` key) if it exists in `rmap`.
+   All the replacements are done at once, so keys can be swapped."
   [m rmap]
-  (reduce (fn [m [orig repl]]
-            (if (contains? m orig)
-              (-> m
-                (assoc repl (m orig))
-                (dissoc orig))
-              m))
-          m
-          rmap))
+  (set/rename-keys m rmap))
 
 (defn select-random-keys
   "Returns a map with `num` mappings from `m`, selected randomly."
   [m num]
-  (select-keys m (take num (shuffle (keys m)))))
+  (select-keys m (take num (shuffle (vec (keys m))))))
 
 (defn keys-of-val
-  "Returns a set of the keys in `m` that maps to `val`."
-  [m val]
-  (into #{} (comp (filter #(= (% 1) val)) (map first)) m))
+  "Returns a set of the keys in `m` that map to `v`."
+  [m v]
+  (into #{} (comp (filter #(= (val %) v)) (map key)) m))
 
 (defn derive-many
   "Derive all elements of `coll` from `parent` in hierarchy `h`, or the
@@ -1602,7 +1661,7 @@
 (defn every-multiarg-pred
   "Returns a function f that applies the given predicates `ps`, in order,
    to the args of f and returns false if any of them returns logical
-   false, otherwise returns true. Short curcuits like `every?`."
+   false, otherwise returns true. Short circuits like `every?`."
   [& ps]
   (fn [& args]
     (every? #(apply % args) ps)))
@@ -1620,35 +1679,44 @@
 (defn bfs-waves
   "Returns a lazy sequence of the waves of successors in a breadth-first
    search from `start` using the given function `successors-fn` to generate
-   the successors of a node."
+   the successors of a node. Each wave is a set of the nodes that are first
+   reached at that step, and the first wave is #{`start`}."
   [start successors-fn]
   (lazy-seq
    (letfn [(bfs* [prevs visited]
              (lazy-seq
-              (let [ss (set (remove visited (mapcat successors-fn prevs)))]
+              (let [ss (set (remove #(contains? visited %)
+                                    (mapcat successors-fn prevs)))]
                 (if (seq ss)
                   (cons ss (bfs* ss (set/union visited ss)))))))]
      (cons #{start} (bfs* #{start} #{start})))))
 
 (defn bfs
   "Returns a lazy sequence of nodes in a breadth-first search from `start`
-   using the given function `successors-fn` to generate the
-   successors-fn of a node."
+   using the given function `successors-fn` to generate the successors of a
+   node. Nodes at the same distance from `start` come in no particular order,
+   since each wave is a set."
   [start successors-fn]
   (apply concat (bfs-waves start successors-fn)))
 
 (defn dfs
   "Returns a lazy sequence of nodes in a depth-first search from `start`
-   using the given function `successors-fn` to generate the
-   successors-fn of a node."
+   using the given function `successors-fn` to generate the successors of a
+   node. Each node is returned once, before its successors. `successors-fn`
+   must return finite collections."
   [start successors-fn]
-  (let [visited (volatile! #{})
-        dfs* (fn dfs* [curr]
-               (lazy-seq
-                (when-not (@visited curr)
-                  (vswap! visited conj curr)
-                  (cons curr (mapcat dfs* (successors-fn curr))))))]
-    (dfs* start)))
+  (letfn [(dfs* [stack visited]
+            (lazy-seq
+             (loop [stack stack]
+               (when (seq stack)
+                 (let [node (peek stack)
+                       stack (pop stack)]
+                   (if (contains? visited node)
+                     (recur stack)
+                     (cons node
+                           (dfs* (into stack (reverse (successors-fn node)))
+                                 (conj visited node)))))))))]
+    (dfs* [start] #{})))
 
 (defn lazy-seq?
   "Returns `true` if `x` is a LazySeq."
@@ -1700,36 +1768,35 @@
    structures) satisfy `pred` at a position, all the elements that do
    not are discarded. If no elements (that are not maps or sequential)
    at a position p satisfy `pred`, the element of the last input data
-   structure will be used at position p. If `pred` would throw and
+   structure will be used at position p. If `pred` would throw an
    exception when used on an element, instead consider `pred`
    unsatisfied."
   [pred f & structs]
-  (let [combine-entry (fn [struct e]
-                        (let [[k v] e]
-                          (if (contains? struct k)
-                            (assoc struct k (merge-nested-when
-                                             pred f (get struct k) v))
-                            (assoc struct k v))))
-        combine-seqs (fn [s s2]
-                       (let [[shortest longest] (sort-by count [s s2])]
-                         (cond-> (concat (map #(merge-nested-when pred f % %2)
-                                              s s2)
-                                         (drop (count shortest) longest))
-                           (vector? s) vec)))
-        combine2 (fn [struct struct2]
-                   (let [pred* (fn [x]
-                                 (ignore-exception (pred x)))
-                         sat (pred* struct)
-                         sat2 (pred* struct2)]
-                     (cond
-                       (and sat sat2) (f struct struct2)
-                       sat struct
-                       sat2 struct2
-                       (sequential? struct) (combine-seqs struct struct2)
-                       (map? struct) (reduce combine-entry struct struct2)
-                       :else struct2)))]
+  (letfn [(pred* [x] (ignore-exception (pred x)))
+          (merge-values [values]
+            (if-let [sat (seq (filter pred* values))]
+              (reduce f sat)
+              (cond
+                (every? map? values) (merge-maps values)
+                (every? sequential? values) (merge-seqs values)
+                :else (last values))))
+          (merge-maps [maps]
+            (reduce (fn [result k]
+                      (assoc result k (merge-values
+                                       (for [m maps :when (contains? m k)]
+                                         (get m k)))))
+                    (first maps)
+                    (distinct (mapcat keys maps))))
+          (merge-seqs [seqs]
+            (let [vs (mapv vec seqs)
+                  merged (mapv (fn [i]
+                                 (merge-values
+                                  (for [v vs :when (< i (count v))]
+                                    (nth v i))))
+                               (range (apply max (map count vs))))]
+              (if (vector? (first seqs)) merged (apply list merged))))]
     (when (seq structs)
-      (reduce combine2 structs))))
+      (merge-values structs))))
 
 (defn- map-paths
   "Returns a seq of [path value] items for each value nested inside `m`
@@ -1811,7 +1878,7 @@
    position in the input data structures satisfy `pred`, the ones that
    do not are discarded. If no elements (that are not maps or
    sequential) at a position satisfy `pred` then the last element will
-   be included in the returned data structure. If `pred` would throw and
+   be included in the returned data structure. If `pred` would throw an
    exception when used on any element, it is instead considered
    unsatisfied."
   [pred f & structs]
@@ -1841,7 +1908,9 @@
      []
      (System/nanoTime)))
 
-(defn current-time-secs []
+(defn current-time-secs
+  "Returns the current time in seconds, as a double."
+  []
   (/ (current-time-ms) 1000.0))
 
 (defn unqualify-all
@@ -1852,82 +1921,74 @@
                #((if (symbol? %) symbol keyword) (name %))
                tree))
 
-(defmacro unqualify-syms
-  "Returns `code` but where any occurrence of the symbols in `syms` has
-   been unqualified."
-  {:style/indent 1}
-  [syms code]
-  (impl/unqualify-syms* syms code))
+(deftime
+  (defmacro unqualify-syms
+    "Returns `code` but where any occurrence of the symbols in `syms` has
+     been unqualified."
+    {:style/indent 1}
+    [syms code]
+    (impl/unqualify-syms* syms code))
 
-(defmacro while-let
-  "Syntax: (while-let [form expr] body). Evaluate expr each iteration. If
-   it's truthy, evaluate body, with form, which can be a destructuring,
-   let-bound to the result of evaluating expr."
-  {:style/indent 1}
-  [bindingvec & body]
-  (let [form (bindingvec 0) expr (bindingvec 1)]
-    `(loop [result# ~expr]
-       (when result#
-         (let [~form result#]
-           ~@body
-           (recur ~expr))))))
+  (defmacro while-let
+    "Syntax: (while-let [form expr] body). Evaluate expr each iteration. If
+     it's truthy, evaluate body, with form, which can be a destructuring,
+     let-bound to the result of evaluating expr. Stops the first time expr is
+     falsey."
+    {:style/indent 1}
+    [bindingvec & body]
+    `(loop []
+       (when-let ~bindingvec
+         ~@body
+         (recur))))
 
-(defmacro dotimes*
-  "Like `dotimes`, but allows more than one binding, e.g.
-   (dotimes* [i 5 j 6] body)."
-  {:style/indent 1}
-  [bindsvec & body]
-  (if (> (count bindsvec) 2)
-    `(dotimes ~(vec (take 2 bindsvec))
-       (dotimes* ~(vec (drop 2 bindsvec))
-         ~@body))
-    `(dotimes ~bindsvec ~@body)))
+  (defmacro dotimes*
+    "Like `dotimes`, but allows more than one binding, e.g.
+     (dotimes* [i 5 j 6] body)."
+    {:style/indent 1}
+    [bindsvec & body]
+    (if (> (count bindsvec) 2)
+      `(dotimes ~(vec (take 2 bindsvec))
+         (dotimes* ~(vec (drop 2 bindsvec))
+           ~@body))
+      `(dotimes ~bindsvec ~@body)))
 
-(defmacro make-map
-  "Returns a map from keywords with the names of the symbols in `syms`
-   to their values in the current context."
-  {:style/indent 0}
-  [& syms]
-  (zipmap (map keyword syms) syms))
-
-(letfn [(expand [[x :as s]]
-          (when (seq s)
-            (if (vector? x)
-              (let [[cond-exp & then] x]
-                (cons cond-exp (cons `(do ~@then) (expand (rest s)))))
-              (concat (take 2 s) (expand (drop 2 s))))))]
-  (defmacro cond*
-    "Like `cond`, but each test-expr pair may, but doesn't have to, be
-     wrapped in a vector for readability. The vector may have more than
-     two elements, in which case everything but the first will be
-     wrapped in a `do`."
+  (defmacro make-map
+    "Returns a map from keywords with the names of the symbols in `syms`
+     to their values in the current context."
     {:style/indent 0}
-    [& args]
-    `(cond ~@(expand args))))
+    [& syms]
+    (zipmap (map keyword syms) syms))
 
-(defmacro deftype-
-  "Like `deftype`, but the constructor, ->`name`, will be private."
-  {:style/indent [2 nil nil [:defn]]}
-  [name & decls]
-  (let [constructor (symbol (str "->" name))]
+  (letfn [(expand [[x :as s]]
+            (when (seq s)
+              (if (vector? x)
+                (let [[cond-exp & then] x]
+                  (cons cond-exp (cons `(do ~@then) (expand (rest s)))))
+                (concat (take 2 s) (expand (drop 2 s))))))]
+    (defmacro cond*
+      "Like `cond`, but each test-expr pair may, but doesn't have to, be
+       wrapped in a vector for readability. The vector may have more than
+       two elements, in which case everything but the first will be
+       wrapped in a `do`."
+      {:style/indent 0}
+      [& args]
+      `(cond ~@(expand args))))
+
+  (defmacro deftype-
+    "Like `deftype`, but the constructor, ->`name`, will be private."
+    {:style/indent [2 nil nil [:defn]]}
+    [name & decls]
     `(do (deftype ~name ~@decls)
-         ;; The metadata map will be evaluated by def,
-         ;; so we have to quote the arglists which can
-         ;; contain arbitrary symbols.
-         (let [meta# (meta #'~constructor)
-               args# (:arglists meta#)
-               meta# (assoc meta# :arglists `'~args#)
-               sym# (with-meta '~constructor
-                      (assoc meta# :private true))]
-           (eval `(def ~sym# ~~constructor))))))
+         (alter-meta! (var ~(symbol (str "->" name))) assoc :private true)
+         ~name))
 
-(defmacro with-gensyms
-  "Let binds the symbols in `syms` to gensyms around `body`."
-  {:style/indent 1}
-  [syms & body]
-  `(let [~@(apply concat (for [sym syms]
-                           [sym `(gensym ~(str sym))]))]
-     ~@body))
+  (defmacro with-gensyms
+    "Let binds the symbols in `syms` to gensyms around `body`."
+    {:style/indent 1}
+    [syms & body]
+    `(let [~@(apply concat (for [sym syms]
+                             [sym `(gensym ~(str sym))]))]
+       ~@body)))
 
 (defn- x!-sym? [sym x]
   (and (symbol? sym)
@@ -1960,20 +2021,21 @@
        args
        body])))
 
-(defmacro- defmacro-g!
-  "Like defmacro, but symbols starting with g! in the body will be
-   let-bound to gensyms."
-  {:style/indent :defn}
-  [& args]
-  (let [[name docstring attr-map args body]
-        (apply defmacro!-args-fix args)
-        syms (distinct (filter g!-sym? (flatten-all body)))]
-    `(defmacro ~name ~@docstring ~@attr-map ~args
-       (let [~@(apply concat (for [s syms]
-                               [s `(gensym ~(subs (str s) 2))]))]
-         ~@body))))
-
 (deftime
+  (defmacro defmacro-g!
+    "Like defmacro, but symbols starting with g! in the body will be
+     let-bound to gensyms. This is the g!-part of `defmacro!`, which expands
+     into it, so it has to be public."
+    {:style/indent :defn}
+    [& args]
+    (let [[name docstring attr-map args body]
+          (apply defmacro!-args-fix args)
+          syms (distinct (filter g!-sym? (flatten-all body)))]
+      `(defmacro ~name ~@docstring ~@attr-map ~args
+         (let [~@(apply concat (for [s syms]
+                                 [s `(gensym ~(subs (str s) 2))]))]
+           ~@body))))
+
   (defmacro defmacro!
     "Like defmacro, but symbols starting with g! in the body will be
      let-bound to gensyms, and symbols starting with o! in the arguments
@@ -2098,43 +2160,53 @@
 #?(:clj
    (do
      (defmacro start-new-thread
-       "Start a new Java thread the given `name` and `body`."
+       "Start a new Java thread with the given `name` and `body`."
        {:style/indent 1}
        [name & body]
        `(.start (Thread. (fn [] ~@body) ~name)))
 
-     (defn current-thread-id [msg]
+     (defn current-thread-id
+       "Returns the id of the current thread."
+       []
        (.getId (Thread/currentThread)))
 
-     (defn current-thread-name []
+     (defn current-thread-name
+       "Returns the name of the current thread."
+       []
        (.getName (Thread/currentThread)))
 
-     (defn throw-error [& msg]
+     (defn throw-error
+       "Throws an `Error` whose message is the concatenation of `msg`."
+       [& msg]
        (throw (Error. (apply str msg))))
 
-     (defn throw-ex [& msg]
+     (defn throw-ex
+       "Throws an `Exception` whose message is the concatenation of `msg`."
+       [& msg]
        (throw (Exception. (apply str msg))))
 
-     (defn throw-info [msg map]
+     (defn throw-info
+       "Throws an `ex-info` with the given `msg` and data `map`."
+       [msg map]
        (throw (ex-info msg map)))
 
      (defmacro take-at-least-ms
-       "Execute `body`. If it takes less than `ms` ms, sleep for the remaining
-        time. If it takes more, print a warning."
+       "Execute `body` and return its value. If it takes less than `ms` ms,
+        sleep for the remaining time. If it takes more, print a warning."
        {:style/indent 1}
        [ms & body]
-       `(let [start# (current-time-ms)
+       `(let [ms# ~ms
+              start# (current-time-nanos)
               result# (do ~@body)
-              stop# (current-time-ms)
-              took# (- stop# start#)]
-          (if (>= ~ms took#)
-            (Thread/sleep (- ~ms took#))
+              took# (quot (- (current-time-nanos) start#) 1000000)]
+          (if (>= ms# took#)
+            (Thread/sleep (long (- ms# took#)))
             (println "WARNING:" (current-thread-name)
                      "took longer than expected to execute" '~body))
           result#))))
 
 (defn leven-dist
-  "Returns the Levenshtein distance between `s1` and `s2.`"
+  "Returns the Levenshtein distance between `s1` and `s2`."
   [s1 s2]
   ;; Wagner-Fischer algorithm. Basically does this:
   ;; ```
@@ -2195,7 +2267,8 @@
   "Returns a sequence where each number in `nums` has been divided by
    the sum of the elements in `nums`."
   [nums]
-  (m/div nums (sum nums)))
+  (let [total (sum nums)]
+    (map #(/ % total) nums)))
 
 (defn sign
   "Returns 1 for positive numbers, -1 for negative numbers, and 0 for 0."
@@ -2229,7 +2302,7 @@
    respectively."
   ([] (rand-gaussian*))
   ([sd] (rand-gaussian sd 0))
-  ([sd mean] (+ (* sd (rand-gaussian*) mean))))
+  ([sd mean] (+ (* sd (rand-gaussian*)) mean)))
 
 (defn rand-binomial
   "Returns a random number from the binomial distribution with parameters
@@ -2251,11 +2324,12 @@
   ([max] (rand-int (inc max)))
   ([min max] (+ min (rand-int (inc (- max min))))))
 
-(let [r (java.util.Random.)]
-  (defn rand-int-all-bits
-    "Returns an int with all bits randomized."
-    []
-    (.nextInt r)))
+#?(:clj
+   (let [r (java.util.Random.)]
+     (defn rand-int-all-bits
+       "Returns an int with all bits randomized."
+       []
+       (.nextInt r))))
 
 (impl/make-v-and-str-fns []
   normalize-by-sum)
@@ -2271,17 +2345,17 @@
     (pprint x)))
 
 (defn printit
-  "Prints `x` with `println` and returns `x`."
+  "Prints `xs` with `println` and returns the last of them."
   [& xs]
   (apply println xs) (last xs))
 
 (defn printlnit
-  "Prints `x` with `println` plus a blank line and returns `x`."
+  "Like `printit`, but follows the output with a blank line."
   [& xs]
   (apply println xs) (println) (last xs))
 
 (defn prit
-  "Prints `x` with `println` plus a blank line and returns `x`."
+  "Prints `xs` with `prn` and returns the last of them."
   [& xs]
   (apply prn xs) (last xs))
 
@@ -2291,20 +2365,24 @@
   (tap> x) x)
 
 (defn pprintit
-  "Pprints `x` and returns `x`."
+  "Prints all of `xs` but the last with `println` on one line, if there is
+   more than one, then pprints the last of them and returns it."
   [& xs]
   (let [x (last xs)]
-    (if (> (count xs) 1)
-      (do (apply println (butlast xs)) (pp/pprint x) x)
-      (do (pprint x) x))))
+    (when (next xs) (apply println (butlast xs)))
+    (pprint x)
+    x))
 
 (defn pprintlnit
   "Pprints `x` followed by a blank line and returns `x`."
   [x]
-  (pp/pprint x) (println) x)
+  (pprint x) (println) x)
 
 #?(:clj
-   (defn print-ex [e]
+   (defn print-ex
+     "Prints the message, data and stack trace of the exception `e` to
+      `*err*`."
+     [e]
      (binding [*out* *err*]
        (println (ex-message e))
        (pp/pprint (ex-data e))

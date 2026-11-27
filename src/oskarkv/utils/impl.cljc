@@ -1,20 +1,19 @@
 (ns oskarkv.utils.impl
   (:require
    [clojure.pprint :as pp]
-   [clojure.string :as str]
-   [clojure.walk :as walk]
-   [com.rpl.specter :as s]))
+   [clojure.walk :as walk]))
 
 (defn unqualify-syms*
   "Returns `code` but where any occurrence of the symbols in `syms` has
-   been unqualified."
+   been unqualified. The symbols are matched by name, whatever their
+   namespaces are."
   [syms code]
-  (walk/postwalk
-   #(if (and (symbol? %)
-             (contains? (set (map name syms)) (name %)))
-      (symbol (name %))
-      %)
-   code))
+  (let [names (set (map name syms))]
+    (walk/postwalk
+     #(if (and (symbol? %) (contains? names (name %)))
+        (symbol (name %))
+        %)
+     code)))
 
 (defmacro reversed-reductions
   "Returns a function that is like a `reductions`-like `base-fn`, but

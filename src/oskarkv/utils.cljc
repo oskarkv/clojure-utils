@@ -536,6 +536,19 @@
                               (concat args [$sym])))
         (meta form))))
 
+  (def ^:private fn-makers
+    "The macros that make a function, other than the special form `fn*`."
+    #{`fn `fn->$ `fn->>$ `fn+>$ `fn+>>$})
+
+  (defn- fn-form?
+    "Is `form` a form that makes a function: `fn`, `fn*` (as `#(...)` is),
+     or one of our `fn->$` macros?"
+    [env form]
+    (and (seq? form)
+         (let [head (first form)]
+           (or (= 'fn* head)
+               (contains? fn-makers (resolve-name env head))))))
+
   (defn- explicitize
     "Rewrites a step so that it names the previous value, `$`. The first rule
      that matches wins, and the order matters:
@@ -547,14 +560,20 @@
        the uncallable `(3 $)`, and it is `nth` in both directions: `->>` must
        not produce `(nth 3 coll)`.
      * mentions `$`: used as written.
+     * a form that makes a function (see `fn-form?`): a call, `((fn ...) $)`.
+       Inserting `$` would break the form, or make it a function that returns
+       `$`, or that has `$` as a step. The `$` inside an `fn->$` form is its
+       own, so such a form is always called.
      * other list: insert `$` as first or last argument.
      * anything else: a call, `(f $)`."
     [cfg step]
-    (let [rule (when (:structural? cfg) (structural-rule (:env cfg) step))]
+    (let [env (:env cfg)
+          rule (when (:structural? cfg) (structural-rule env step))]
       (cond
         rule (rule cfg step)
         (integer? step) `(nth ~$sym ~step)
-        (mentions-$? (:env cfg) step) step
+        (mentions-$? env step) step
+        (fn-form? env step) (list step $sym)
         (seq? step) (insert-arg cfg step)
         :else (list step $sym))))
 
@@ -747,7 +766,9 @@
                        " other form gets the previous value as its "
                        (if last? "last" "first")
                        " argument. A bare symbol or keyword is called with"
-                       " it."))
+                       " it, and so is a form that makes a function: `fn`,"
+                       " `fn*` (like `#(...)`), `fn->$`, `fn->>$`, `fn+>$` or"
+                       " `fn+>>$`."))
           (bullet "Numbers: an integer `n` stands for `(nth $ n)`.")
           (when-not (= glue :cond)
             (bullet (str "Fusion: consecutive calls to transducers registered"
@@ -782,15 +803,20 @@
 
   (defn- fn-threader-doc [structural? pos]
     (str
-     (paragraph (str "`(" (str "fn" (arrow structural? pos)) " body...)`"
+     (paragraph (str "`(" (str "fn" (arrow structural? pos) "$") " body...)`"
                      " is like"
                      " `(fn [x] (" (arrow structural? pos) "$ x ~@body))`."))
      "\n\n"
-     (paragraph "The argument is named `$`, so a form can use it directly.")))
+     (paragraph (str "The argument is named `$`, so a form can use it"
+                     " directly. Inside another threading macro, this `$`"
+                     " shadows the outer one, as in any nested threading"
+                     " macro. To use the outer value, bind it to a local"
+                     " first."))))
 
   (defmacro ^:private def-threaders
     "Defines the twelve threading macros, `->$`, `->>$`, `+>$`, `+>>$` and the
-     same four with a `some` and a `cond` prefix, and the four `fn` macros."
+     same four with a `some` and a `cond` prefix, and the four `fn` macros,
+     `fn->$`, `fn->>$`, `fn+>$` and `fn+>>$`."
     []
     `(do
        ~@(for [[glue prefix] [[:plain ""] [:some "some"] [:cond "cond"]]
@@ -805,7 +831,7 @@
        ~@(for [structural? [false true]
                pos [:first :last]
                :let [cfg {:pos pos :glue :plain :structural? structural?}
-                     sym (symbol (str "fn" (arrow structural? pos)))]]
+                     sym (symbol (str "fn" (arrow structural? pos) "$"))]]
            `(defmacro ~(vary-meta sym assoc ::outer-args 0)
               ~(fn-threader-doc structural? pos)
               [~'& ~'body]

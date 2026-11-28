@@ -7,7 +7,7 @@
     [->$ ->>$ +>$ +>>$
      some->$ some->>$ some+>$ some+>>$
      cond->$ cond->>$ cond+>$ cond+>>$
-     fn-> fn->> fn+> fn+>>
+     fn->$ fn->>$ fn+>$ fn+>>$
      if-lets when-lets if-somes when-somes]])
   ;; The test macros below are defined in Clojure, so ClojureScript has to
   ;; load them from the Clojure side of this file.
@@ -998,6 +998,30 @@
       (is (= 5 (+>$ 5 (u/condf obj pos? inc))) "no match keeps the value")
       (is (= 50 (+>$ 5 (u/condf obj pos? inc (* 10))))))))
 
+(deftest fn-forms-are-called
+  (is (= 3 (->$ 1 (fn [x] (+ x 2)))))
+  (is (= 3 (->>$ 1 (fn [x] (+ x 2)))))
+  (is (= 3 (->>$ 1 #(+ % 2))))
+  (is (= 3 (->$ 1 (fn* [x] (+ x 2)))))
+  (is (= [1 2] (->>$ [2 1] (sort) (fn [[a b]] [a b]))))
+  (testing "an fn form that mentions $ is used as written"
+    (is (= 11 ((->$ 1 (fn [x] (+ x $))) 10))))
+  (testing "our fn macros are called too"
+    (is (= [2 3] (->>$ [1 2] (fn->>$ (map inc) vec))))
+    (is (= [2 3] (->$ [1 2] (fn->>$ (map inc) vec))))
+    (is (= 4 (->>$ 1 (fn->$ inc (* 2)))))
+    (is (= 6 (->$ 5 (fn+>$ (if (odd? $) inc dec)))))
+    (is (= [2 3] (+>>$ [1 2] (fn+>>$ (when (seq $) (map inc)) vec))))
+    (testing "and their $ is their own"
+      (is (= 12 (->$ 5 (fn->$ (+ $ 1)) (* 2)))))))
+
+#?(:clj
+   (deftest fn-form-expansion
+     (is (= '(clojure.core/let
+              [$ s $ ((fn [x] x) $) $ ((fn* [p] p) $) $ ((fn->>$ (map f)) $)]
+               $)
+            (ex last-cfg 's '[(fn [x] x) (fn* [p] p) (fn->>$ (map f))])))))
+
 (deftest structural-behaviour
   (testing "the let / if example"
     (is (= ["2" "3"]
@@ -1088,17 +1112,17 @@
   (is (= 1 (cond+>$ 1 false (if true inc)))))
 
 (deftest fn-macros
-  (is (= 3 ((fn-> inc inc) 1)))
-  (is (= '(3) ((fn->> (map inc) (filter odd?)) [1 2])))
-  (is (= 1 ((fn->) 1)))
+  (is (= 3 ((fn->$ inc inc) 1)))
+  (is (= '(3) ((fn->>$ (map inc) (filter odd?)) [1 2])))
+  (is (= 1 ((fn->$) 1)))
   (testing "the argument is $"
-    (is (= 8 ((fn-> (+ $ $)) 4))))
+    (is (= 8 ((fn->$ (+ $ $)) 4))))
   (testing "the + versions thread into structural forms"
-    (is (= 14 ((fn+> (if (even? $) (+ 10) dec)) 4)))
-    (is (= 2 ((fn+> (if (even? $) (+ 10) dec)) 3)))
-    (is (= '(2 3) ((fn+>> (when (seq $) (map inc))) [1 2]))))
+    (is (= 14 ((fn+>$ (if (even? $) (+ 10) dec)) 4)))
+    (is (= 2 ((fn+>$ (if (even? $) (+ 10) dec)) 3)))
+    (is (= '(2 3) ((fn+>>$ (when (seq $) (map inc))) [1 2]))))
   (testing "the $ in a nested fn macro is its own"
-    (is (= '(11 12) (->>$ [1 2] (map (fn-> (+ $ 10))))))))
+    (is (= '(11 12) (->>$ [1 2] (map (fn->$ (+ $ 10))))))))
 
 (deftest multi-binding-conditionals
   (testing "if-lets"

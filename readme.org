@@ -1,16 +1,17 @@
-* Use
+* Development
 
-Clojure CLI/deps.edn
-#+BEGIN_SRC clojure
-oskarkv/utils {:mvn/version "0.1.0"}
+Start the REPL with the =:dev= alias, which adds the tests to the
+classpath.
+
+Run the tests in Clojure:
+#+BEGIN_SRC sh
+clojure -M:test
 #+END_SRC
 
-Leiningen/Boot
-#+BEGIN_SRC clojure
-[oskarkv/utils "0.1.0"]
+Run the tests in ClojureScript, with Node:
+#+BEGIN_SRC sh
+clojure -M:cljs-test && node target/cljs-test/main.js
 #+END_SRC
-
-[[https://clojars.org/oskarkv/utils][Clojars link]]
 
 * License
 

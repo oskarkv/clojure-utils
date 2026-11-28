@@ -1,7 +1,6 @@
 (ns oskarkv.utils
   (:require
-   #?@(:clj [[clojure.repl.deps :as deps]
-             [clojure.tools.macro]
+   #?@(:clj [[clojure.tools.macro]
              [net.cgrand.macrovich :refer [deftime]]])
    [better-cond.core :as bc]
    [oskarkv.utils.impl :as impl]
@@ -11,8 +10,12 @@
    [clojure.walk :as walk]
    [clojure.math :as math]
    [clojure.set :as set])
-  #?(:cljs (:require-macros [oskarkv.utils :as u]
-                            [net.cgrand.macrovich :refer [deftime]])))
+  ;; ClojureScript only expands this namespace's own macros when they are
+  ;; referred, or called through the alias.
+  #?(:cljs (:require-macros
+            [oskarkv.utils :as u
+             :refer [condf defalias ignore-exception recursive-search-path]]
+            [net.cgrand.macrovich :refer [deftime]])))
 
 (deftime
   (defmacro defalias
@@ -20,14 +23,23 @@
      `target-symbol`, in the current namespace, and copies the metadata of
      `target-symbol`'s var, except for what identifies the target: its name,
      namespace and source location, and `:dynamic` (the alias is not a dynamic
-     var). Returns the new var."
+     var). Returns the new var.
+
+     The value is copied once, so redefining the target later does not change
+     the alias. In ClojureScript only `:doc` and `:arglists` are copied, and
+     the value of the `def` is returned."
     [alias-symbol target-symbol]
-    `(let [var# (var ~target-symbol)
-           target-thing# @var#
-           meta# (dissoc (meta var#) :name :ns :file :line :column :dynamic)]
-       (def ~alias-symbol target-thing#)
-       (alter-meta! (var ~alias-symbol) merge meta#)
-       (var ~alias-symbol)))
+    (if (:ns &env)
+      (let [resolve (requiring-resolve 'cljs.analyzer.api/resolve)
+            info (resolve &env target-symbol)
+            m (select-keys info [:doc :arglists])]
+        `(def ~(vary-meta alias-symbol merge m) ~target-symbol))
+      `(let [var# (var ~target-symbol)
+             target-thing# @var#
+             meta# (dissoc (meta var#) :name :ns :file :line :column :dynamic)]
+         (def ~alias-symbol target-thing#)
+         (alter-meta! (var ~alias-symbol) merge meta#)
+         (var ~alias-symbol))))
 
   (defmacro alias-everything
     "Alias everything, except for symbols in `exclude` from the given
@@ -46,16 +58,19 @@
 
 (impl/define-ordinal-functions)
 
-(impl/defprivatedef def- `def)
-
-(impl/defprivatedef defmacro- `defmacro)
-
 (deftime
+  (impl/defprivatedef def- `def)
+
+  (impl/defprivatedef defmacro- `defmacro)
+
   (defmacro ignore-exception
-    "Evaluates `forms` and if an exception is thrown, instead return `nil`."
+    "Evaluates `forms` and if an exception is thrown, instead return `nil`.
+     In Clojure only `Exception`s are caught, so `Error`s like the
+     `AssertionError` of a failed `:pre` condition are not. In
+     ClojureScript anything thrown is caught."
     {:style/indent 0}
     [& forms]
-    `(try ~@forms (catch ~(if (:ns &env) :default 'Exception) ~'e nil)))
+    `(try ~@forms (catch ~(if (:ns &env) :default 'Exception) ~'_ nil)))
 
   (defn- condf-clauses
     "The nested `if` forms of a `condf`, where the symbol `o` is bound to the
@@ -84,7 +99,12 @@
 ;;;; Specter
 
 (deftime
-  (defmacro recursive-search-path [args must-arg result-path]
+  (defmacro recursive-search-path
+    "A recursive specter path, with the parameters `args`, that navigates
+     to `result-path` in every structure that works as a function and
+     contains the key `must-arg`, at any depth. The search continues into
+     all collections, including the ones that matched."
+    [args must-arg result-path]
     `(s/recursive-path ~args p#
        (s/cond-path [#(and (ifn? %) (coll? %)) (s/must ~must-arg)]
                     (s/multi-path ~result-path [s/ALL p#])
@@ -104,15 +124,15 @@
   (s/codewalker #(ignore-exception (f %))))
 
 (def find-vals
-  "A specter navigator to recursively find the values of the given key in
-   a nested data structure. The key can be a key into any collection
-   that works as a function."
+  "Takes a key `k` and returns a specter navigator that recursively finds
+   the values of `k` in a nested data structure. The key can be a key into
+   any collection that works as a function."
   (recursive-search-path [k] k k))
 
 (def structs-with
-  "A specter navigator to recursively find structures (any coll that works
-   as a function) that contain the given key in a nested data
-   structure."
+  "Takes a key `k` and returns a specter navigator that recursively finds
+   the structures (any coll that works as a function) that contain `k` in
+   a nested data structure."
   (recursive-search-path [k] k s/STAY))
 
 ;;;; Threading
@@ -140,27 +160,55 @@
 ;;;
 ;;; The macros differ only in the config map they hand to `expand`.
 
-;; ============================================================================
-;; Vocabulary
+;;; Vocabulary
 
 (deftime
   (def ^:private $sym
-    "The symbol `$`. Emit it with `~$sym`: a bare `$` inside a syntax-quote would
-     be namespace-qualified."
+    "The symbol `$`. Emit it with `~$sym`: a bare `$` inside a syntax-quote
+     would be namespace-qualified."
     '$)
 
   (defn- fail [msg form]
-    (throw (IllegalArgumentException. (str msg ": " (pr-str form)))))
+    (throw (ex-info (str msg ": " (pr-str form)) {:form form})))
 
-  (defn- resolve-var
-    "The var that `sym` resolves to in the namespace being compiled, or nil."
-    [sym]
-    (when (symbol? sym)
-      (let [x (try (resolve sym) (catch ClassNotFoundException _ nil))]
-        (when (var? x) x))))
+  ;;; Resolving symbols. `env` is the `&env` of the macro being expanded.
+  ;;; In ClojureScript it is an analyzer environment, which has `:ns`,
+  ;;; and the analyzer must do the resolving, since the namespace of
+  ;;; `*ns*` is not the one being compiled. `cljs.analyzer` is only
+  ;;; loaded then.
 
-  ;; ============================================================================
-  ;; The registries
+  (defn- local? [env sym]
+    (contains? (if (:ns env) (:locals env) env) sym))
+
+  (defn- clj-resolve [sym]
+    (try (resolve sym) (catch ClassNotFoundException _ nil)))
+
+  (defn- resolve-name
+    "The fully qualified name of the var that `sym` resolves to in `env`, or
+     nil. A local shadows any var. A `cljs.core` var is named as the
+     `clojure.core` one, so that the registries serve both languages."
+    [env sym]
+    (when (and (symbol? sym) (not (local? env sym)))
+      (if (:ns env)
+        (let [resolve (requiring-resolve 'cljs.analyzer.api/resolve)
+              qsym (:name (resolve env sym))]
+          (when (qualified-symbol? qsym)
+            (if (= "cljs.core" (namespace qsym))
+              (symbol "clojure.core" (name qsym))
+              qsym)))
+        (let [x (clj-resolve sym)]
+          (when (var? x) (symbol x))))))
+
+  (defn- resolve-macro
+    "The var of the macro that `sym` resolves to in `env`, or nil."
+    [env sym]
+    (when (and (symbol? sym) (not (local? env sym)))
+      (if (:ns env)
+        ((requiring-resolve 'cljs.analyzer/get-expander) sym env)
+        (let [x (clj-resolve sym)]
+          (when (and (var? x) (:macro (meta x))) x)))))
+
+  ;;; The registries
 
   (defonce ^:private transducers (atom {}))
   (defonce ^:private consumers (atom {}))
@@ -221,8 +269,8 @@
     (swap! consumers assoc (symbol v) {:arities (as-arities arities)})
     v)
 
-  (defn- lookup [registry head]
-    (some->> (resolve-var head) symbol (get @registry)))
+  (defn- lookup [env registry head]
+    (some->> (resolve-name env head) (get @registry)))
 
   ;; The built-ins are registered the way anyone else's would be.
   (doseq [v [#'map #'mapcat #'filter #'remove #'take #'take-while #'take-nth
@@ -231,7 +279,9 @@
     (register-transducer! v 1))
   (doseq [v [#'distinct #'dedupe]]
     (register-transducer! v 0))
-  (register-transducer! #'halt-when #{1 2} :coll-arity? false :absorbable? false)
+  (register-transducer! #'halt-when #{1 2}
+                        :coll-arity? false
+                        :absorbable? false)
 
   (doseq [v [#'mapv #'filterv #'run! #'group-by]]
     (register-consumer! v 1))
@@ -241,36 +291,35 @@
   (register-consumer! #'reduce 2)
   (register-consumer! #'transduce #{2 3})
 
-  ;; ============================================================================
-  ;; Detecting `$`
+  ;;; Detecting `$`
 
   (defn- outer-args
     "For a call to one of our macros, the number of leading arguments that are
      evaluated in the caller's scope. The macro binds `$` itself for the rest.
      Nil for any other head."
-    [head]
-    (some-> (resolve-var head) meta ::outer-args))
+    [env head]
+    (some-> (resolve-macro env head) meta ::outer-args))
 
   (defn- mentions-$?
     "Does `form` use `$`? Quoted data is ignored, and so is everything in a call
      to one of our macros that is evaluated in the macro's own scope, where `$`
      means something else."
-    [form]
-    (cond
-      (= $sym form) true
-      (not (coll? form)) false
-      (not (seq? form)) (boolean (some mentions-$? form))
-      (= 'quote (first form)) false
-      :else (if-let [n (outer-args (first form))]
-              (boolean (some mentions-$? (take n (rest form))))
-              (boolean (some mentions-$? form)))))
+    [env form]
+    (let [mentions? #(mentions-$? env %)]
+      (cond
+        (= $sym form) true
+        (not (coll? form)) false
+        (not (seq? form)) (boolean (some mentions? form))
+        (= 'quote (first form)) false
+        :else (if-let [n (outer-args env (first form))]
+                (boolean (some mentions? (take n (rest form))))
+                (boolean (some mentions? form))))))
 
-  ;; ============================================================================
-  ;; Multi-binding conditionals
-  ;;
-  ;; `clojure.core` has no versions of `if-let`, `when-let`, `if-some` and
-  ;; `when-some` that take several bindings. The structural macros know about
-  ;; them, so they are defined here.
+  ;;; Multi-binding conditionals
+  ;;;
+  ;;; `clojure.core` has no versions of `if-let`, `when-let`, `if-some` and
+  ;;; `when-some` that take several bindings. The structural macros know about
+  ;;; them, so they are defined here.
 
   (defn- nest-bindings
     "Wraps `body` in one `binder` form (`when-let` or `when-some`) per binding
@@ -284,8 +333,8 @@
             (reverse (partition 2 bindings))))
 
   (defn- if-all
-    "Wraps the result of `then` in a vector, so that it is truthy even when it is
-     nil or false, and `else` appears in the expansion exactly once."
+    "Wraps the result of `then` in a vector, so that it is truthy even when it
+     is nil or false, and `else` appears in the expansion exactly once."
     [binder bindings then else]
     `(if-let [[result#] ~(nest-bindings binder bindings [then])]
        result#
@@ -313,25 +362,25 @@
     [bindings & body]
     (nest-bindings `when-some bindings `(do ~@body)))
 
-  ;; ============================================================================
-  ;; Structural forms (the + macros)
-  ;;
-  ;; Each rule takes the config and a form, and returns the form with `$`
-  ;; threaded into its bodies and branches. Headers (tests, bindings, the
-  ;; expression of a `case`) are left alone, so they see the incoming `$`.
+  ;;; Structural forms (the + macros)
+  ;;;
+  ;;; Each rule takes the config and a form, and returns the form with `$`
+  ;;; threaded into its bodies and branches. Headers (tests, bindings, the
+  ;;; expression of a `case`) are left alone, so they see the incoming `$`.
 
   (declare expand explicitize)
 
   (defn- pipeline
-    "Threads the incoming `$` through the forms of a body. Inside a body there are
-     no tests, so a cond family continues as a plain one."
+    "Threads the incoming `$` through the forms of a body. Inside a body there
+     are no tests, so a cond family continues as a plain one."
     [cfg body]
     (expand (cond-> cfg (= :cond (:glue cfg)) (assoc :glue :plain))
             $sym
             body))
 
   (defn- thread-pairs
-    "For each `test step` pair: the test is left alone and the step is threaded."
+    "For each `test step` pair: the test is left alone and the step is
+     threaded."
     [cfg pairs]
     (mapcat (fn [[test step]] [test (explicitize cfg step)]) pairs))
 
@@ -344,16 +393,16 @@
         `(~head ~@headers ~(pipeline cfg body)))))
 
   (defn- when-rule
-    "`(when test body...)` becomes `(if test <pipeline of body> $)`, and likewise
-     for the `-not`, `-let`, `-lets`, `-some` and `-somes` variants. `if-head` is
-     the symbol to emit in place of `when`."
+    "`(when test body...)` becomes `(if test <pipeline of body> $)`, and
+     likewise for the `-not`, `-let`, `-lets`, `-some` and `-somes` variants.
+     `if-head` is the symbol to emit in place of `when`."
     [if-head]
     (fn [cfg [_ header & body]]
       `(~if-head ~header ~(pipeline cfg body) ~$sym)))
 
   (defn- if-rule
-    "`(if test then else?)` becomes `(if test then' else')`, where a missing else
-     is `$`."
+    "`(if test then else?)` becomes `(if test then' else')`, where a missing
+     else is `$`."
     [cfg [head header then & more :as form]]
     (when-not (<= 3 (count form) 4)
       (fail "Expected a test and one or two branches" form))
@@ -372,8 +421,8 @@
         ~@(when-not else? [:else $sym]))))
 
   (defn- case-rule
-    "`(case expr test result ... default?)`. The tests are constants, so only the
-     results and the default are threaded. A missing default is `$`, as for
+    "`(case expr test result ... default?)`. The tests are constants, so only
+     the results and the default are threaded. A missing default is `$`, as for
      `cond`. Plain `case` would throw instead."
     [cfg [head expr & clauses]]
     `(~head ~expr
@@ -424,41 +473,47 @@
                clauses))))
 
   (def ^:private structural-rules
-    "One row per form. Adding a row is all it takes to teach the + macros a new
-     form. The rows match on the symbol's name only."
-    {'binding (body-rule 1)
-     'case case-rule
-     'cond cond-rule
-     'condp condp-rule
+    "One entry per form. Adding an entry is all it takes to teach the +
+     macros a new form. An entry is keyed by the var the head of the
+     form resolves to, as `resolve-name` names it, or by the symbol for
+     a special form."
+    {`binding (body-rule 1)
+     `case case-rule
+     `cond cond-rule
+     `condp condp-rule
      'do (body-rule 0)
      'if if-rule
-     'if-let if-rule
-     'if-lets if-rule
-     'if-not if-rule
-     'if-some if-rule
-     'if-somes if-rule
-     'let (body-rule 1)
+     `if-let if-rule
+     `if-lets if-rule
+     `if-not if-rule
+     `if-some if-rule
+     `if-somes if-rule
+     `let (body-rule 1)
      'try try-rule
-     'when (when-rule `if)
-     'when-let (when-rule `if-let)
-     'when-lets (when-rule `if-lets)
-     'when-not (when-rule `if-not)
-     'when-some (when-rule `if-some)
-     'when-somes (when-rule `if-somes)
-     'with-open (body-rule 1)})
+     `when (when-rule `if)
+     `when-let (when-rule `if-let)
+     `when-lets (when-rule `if-lets)
+     `when-not (when-rule `if-not)
+     `when-some (when-rule `if-some)
+     `when-somes (when-rule `if-somes)
+     `with-open (body-rule 1)})
 
-  (defn- structural-rule [form]
-    (when (and (seq? form)
-               (symbol? (first form))
-               (contains? #{nil "clojure.core"} (namespace (first form))))
-      (get structural-rules (symbol (name (first form))))))
+  (defn- structural-rule
+    "The rule for `form`, if its head is one of the structural forms where the
+     threading macro is expanded, with the environment `env`. A local with the
+     name of a macro shadows the macro."
+    [env form]
+    (when (and (seq? form) (symbol? (first form)))
+      (let [head (first form)]
+        (get structural-rules
+             (if (special-symbol? head) head (resolve-name env head))))))
 
-  ;; ============================================================================
-  ;; Phase 1: parse
+  ;;; Phase 1: parse
 
   (defn- parse-stages
-    "Normalises the forms into stages: `{:step form}`, or `{:test test :step form}`
-     for the cond family. After this, no phase cares which family it is in."
+    "Normalises the forms into stages: `{:step form}`, or `{:test test :step
+     form}` for the cond family. After this, no phase cares which family it is
+     in."
     [cfg forms]
     (if (= :cond (:glue cfg))
       (do (when (odd? (count forms))
@@ -466,8 +521,7 @@
           (mapv (fn [[test step]] {:test test :step step}) (partition 2 forms)))
       (mapv (fn [step] {:step step}) forms)))
 
-  ;; ============================================================================
-  ;; Phase 2: make `$` explicit
+  ;;; Phase 2: make `$` explicit
 
   (defn- insert-arg
     "`(g a b)` becomes `(g $ a b)` or `(g a b $)`."
@@ -492,52 +546,51 @@
      * other list: insert `$` as first or last argument.
      * anything else: a call, `(f $)`."
     [cfg step]
-    (let [rule (when (:structural? cfg) (structural-rule step))]
+    (let [rule (when (:structural? cfg) (structural-rule (:env cfg) step))]
       (cond
         rule (rule cfg step)
         (integer? step) `(nth ~$sym ~step)
-        (mentions-$? step) step
+        (mentions-$? (:env cfg) step) step
         (seq? step) (insert-arg cfg step)
         :else (list step $sym))))
 
-  ;; ============================================================================
-  ;; Phase 3: fuse runs of transducer calls
+  ;;; Phase 3: fuse runs of transducer calls
 
   (defn- registered-call
     "If `step` has the form `(f arg* $)` and `registry` holds `f` with an arity
      that matches `(count arg*)`, describes the call: the head, the args, the
      registry info, and whether the args mention `$`."
-    [registry step]
+    [env registry step]
     (when (and (seq? step) (next step) (= $sym (last step)))
       (let [[head & more] step
             args (butlast more)
-            info (lookup registry head)]
+            info (lookup env registry head)]
         (when (and info (contains? (:arities info) (count args)))
           {:head head
            :args args
            :info info
-           :uses-$? (boolean (some mentions-$? args))}))))
+           :uses-$? (boolean (some #(mentions-$? env %) args))}))))
 
   (defn- xf-call
     "A call to a registered transducer constructor, with its transducer form
      `(f arg*)`."
-    [step]
-    (when-let [call (registered-call transducers step)]
+    [env step]
+    (when-let [call (registered-call env transducers step)]
       (assoc call :xf (cons (:head call) (:args call)))))
 
-  (defn- consumer-call [step]
-    (registered-call consumers step))
+  (defn- consumer-call [env step]
+    (registered-call env consumers step))
 
   (defn- continues-run?
-    "A call whose own arguments mention `$` may start a run but not continue one.
-     Inside a fused `(sequence (comp ...) $)`, `$` is the input of the whole run,
-     not the output of the previous step."
+    "A call whose own arguments mention `$` may start a run but not continue
+     one. Inside a fused `(sequence (comp ...) $)`, `$` is the input of the
+     whole run, not the output of the previous step."
     [run call]
     (and call (:call (peek run)) (not (:uses-$? call))))
 
   (defn- absorbed-by?
-    "A consumer takes over a run under the same condition: its own arguments must
-     not mention `$`. Every transducer in the run must also be happy with a
+    "A consumer takes over a run under the same condition: its own arguments
+     must not mention `$`. Every transducer in the run must also be happy with a
      consumer other than `sequence`."
     [run consumer]
     (and consumer
@@ -546,12 +599,12 @@
          (every? #(:absorbable? (:info (:call %))) run)))
 
   (defn- group-runs
-    "Groups stages into runs of consecutive transducer calls, each possibly ended
-     by a consumer. Every other stage is a group of its own."
-    [stages]
+    "Groups stages into runs of consecutive transducer calls, each possibly
+     ended by a consumer. Every other stage is a group of its own."
+    [env stages]
     (reduce (fn [groups stage]
-              (let [call (xf-call (:step stage))
-                    consumer (when-not call (consumer-call (:step stage)))
+              (let [call (xf-call env (:step stage))
+                    consumer (when-not call (consumer-call env (:step stage)))
                     stage (assoc stage :call call :consumer consumer)
                     run (peek groups)]
                 (if (or (continues-run? run call) (absorbed-by? run consumer))
@@ -594,10 +647,9 @@
     [cfg stages]
     (if (= :cond (:glue cfg))
       stages
-      (mapv fuse-group (group-runs stages))))
+      (mapv fuse-group (group-runs (:env cfg) stages))))
 
-  ;; ============================================================================
-  ;; Phase 4: emit
+  ;;; Phase 4: emit
 
   (defn- glue
     "The right-hand side of the binding of `$` for one stage."
@@ -620,8 +672,7 @@
                      ~@(mapcat #(vector $sym %) steps)]
                  ~$sym))))
 
-  ;; ============================================================================
-  ;; The whole thing
+  ;;; The whole thing
 
   (defn- expand
     "Expands a threading form. `init` is the first argument of the macro and
@@ -630,7 +681,8 @@
      * `:pos`: `:first` or `:last`, where a plain form gets the value.
      * `:glue`: `:plain`, `:some` or `:cond`.
      * `:structural?`: whether to thread into `let`, `if`, `when`, `cond`, `try`
-     and the like."
+     and the like.
+     * `:env`: the `&env` of the macro, for resolving symbols."
     [cfg init forms]
     (->> forms
       (parse-stages cfg)
@@ -644,8 +696,7 @@
     [cfg body]
     `(fn [~$sym] ~(expand cfg $sym body)))
 
-  ;; ============================================================================
-  ;; The macros
+  ;;; The macros
 
   (defn- wrap
     "Breaks `text` into a vector of lines of at most `width` characters."
@@ -671,6 +722,7 @@
 
   (defn- structural-forms []
     (->> (keys structural-rules)
+      (map name)
       sort
       (map #(str "`" % "`"))
       (str/join ", ")))
@@ -690,17 +742,19 @@
                        " `$` bound to the previous value, as with `as->`. Any"
                        " other form gets the previous value as its "
                        (if last? "last" "first")
-                       " argument. A bare symbol or keyword is called with it."))
+                       " argument. A bare symbol or keyword is called with"
+                       " it."))
           (bullet "Numbers: an integer `n` stands for `(nth $ n)`.")
           (when-not (= glue :cond)
             (bullet (str "Fusion: consecutive calls to transducers registered"
                          " with `register-transducer!` become one `(sequence"
                          " (comp ...) $)`. A consumer registered with"
-                         " `register-consumer!` right after them, like `mapv`,"
-                         " `vec` or `into`, takes them as an `eduction` instead,"
-                         " so no lazy seq is built. Items pass through all the"
-                         " fused steps one at a time, so side effects interleave"
-                         " differently from a chain of lazy seqs.")))
+                         " `register-consumer!` right after them, like"
+                         " `mapv`, `vec` or `into`, takes them as an"
+                         " `eduction` instead, so no lazy seq is built. Items"
+                         " pass through all the fused steps one at a time, so"
+                         " side effects interleave differently from a chain"
+                         " of lazy seqs.")))
           (case glue
             :plain nil
             :some (bullet (str "nil: a nil value ends the pipeline and is"
@@ -714,15 +768,17 @@
                          " `$`. Instead `$` is threaded into their bodies and"
                          " branches. Tests, bindings and the expressions of"
                          " `case` and `condp` are left alone, and see the"
-                         " incoming `$`. A body is a pipeline, and a branch is a"
-                         " single step. A missing else branch, or a `cond`,"
-                         " `case` or `condp` that has no matching clause, leaves"
-                         " the value as it is. A `catch` body starts from the"
-                         " incoming `$`, and `finally` is left alone.")))])))))
+                         " incoming `$`. A body is a pipeline, and a branch is"
+                         " a single step. A missing else branch, or a `cond`,"
+                         " `case` or `condp` that has no matching clause,"
+                         " leaves the value as it is. A `catch` body starts"
+                         " from the incoming `$`, and `finally` is left"
+                         " alone.")))])))))
 
   (defn- fn-threader-doc [structural? pos]
     (str
-     (paragraph (str "`(" (str "fn" (arrow structural? pos)) " body...)` is like"
+     (paragraph (str "`(" (str "fn" (arrow structural? pos)) " body...)`"
+                     " is like"
                      " `(fn [x] (" (arrow structural? pos) "$ x ~@body))`."))
      "\n\n"
      (paragraph "The argument is named `$`, so a form can use it directly.")))
@@ -740,7 +796,7 @@
            `(defmacro ~(vary-meta sym assoc ::outer-args 1)
               ~(threader-doc cfg)
               [~'x & ~'forms]
-              (expand ~cfg ~'x ~'forms)))
+              (expand (assoc ~cfg :env ~'&env) ~'x ~'forms)))
        ~@(for [structural? [false true]
                pos [:first :last]
                :let [cfg {:pos pos :glue :plain :structural? structural?}
@@ -748,7 +804,7 @@
            `(defmacro ~(vary-meta sym assoc ::outer-args 0)
               ~(fn-threader-doc structural? pos)
               [~'& ~'body]
-              (expand-fn ~cfg ~'body)))))
+              (expand-fn (assoc ~cfg :env ~'&env) ~'body)))))
 
   (def-threaders))
 
@@ -759,7 +815,9 @@
      "Adds the libs in `deps.edn` that are not yet on the classpath, with
       `clojure.repl.deps/sync-deps`. Meant to be called from a REPL."
      []
-     (deps/sync-deps)))
+     ;; Resolved here, so that requiring this namespace does not load the
+     ;; REPL machinery.
+     ((requiring-resolve 'clojure.repl.deps/sync-deps))))
 
 (defalias invert-map set/map-invert)
 
@@ -781,91 +839,92 @@
                 [node]))]
     (walk root)))
 
+(def empty-queue
+  #?(:clj clojure.lang.PersistentQueue/EMPTY
+     :cljs cljs.core/PersistentQueue.EMPTY))
+
+(defn transduce*
+  "Like `transduce`, but can take more than one collection, in which case
+   `xform` must accept that many values per step, as `map` does, and
+   `init` is required. With more than one collection, it stops at the end
+   of the shortest one."
+  ([xform f coll] (transduce xform f coll))
+  ([xform f init coll] (transduce xform f init coll))
+  ([xform f init coll & more]
+   (let [rf (xform f)]
+     (loop [ret init
+            seqs (mapv seq (cons coll more))]
+       (if (every? some? seqs)
+         (let [ret (apply rf ret (map first seqs))]
+           (if (reduced? ret)
+             (rf @ret)
+             (recur ret (mapv next seqs))))
+         (rf ret))))))
+
+(defn- editable? [coll]
+  #?(:clj (instance? clojure.lang.IEditableCollection coll)
+     :cljs (satisfies? IEditableCollection coll)))
+
+(defn into*
+  "Like `into`, but can take more than one collection, in which case
+   `xform` must accept that many values per step, as `map` does. The
+   result has the metadata of `to`."
+  ([] [])
+  ([to] to)
+  ([to from] (into to from))
+  ([to xform from] (into to xform from))
+  ([to xform from & more]
+   (if (editable? to)
+     (with-meta (persistent! (apply transduce* xform conj! (transient to)
+                                    from more))
+       (meta to))
+     (apply transduce* xform conj to from more))))
+
+(defn empty*
+  "Like `clojure.core/empty`, but returns an empty vector for map entries
+   (where `empty` returns nil), so that they can be rebuilt with `conj`."
+  [coll]
+  (if (map-entry? coll) [] (empty coll)))
+
 #?(:clj
-   (do
-     (def empty-queue clojure.lang.PersistentQueue/EMPTY)
+   (defn array?
+     "Returns `true` if `x` is a Java array."
+     [x]
+     (and (some? x) (.isArray (class x)))))
 
-     (defn transduce*
-       "Like `transduce`, but can take more than one collection, in which case
-        `xform` must accept that many values per step, as `map` does, and
-        `init` is required."
-       ([xform f coll] (transduce xform f coll))
-       ([xform f init coll] (transduce xform f init coll))
-       ([xform f init coll & more]
-        (let [iter (clojure.lang.TransformerIterator/createMulti
-                    xform
-                    (map #(clojure.lang.RT/iter %) (cons coll more)))]
-          (loop [ret init]
-            (if (.hasNext iter)
-              (let [ret (f ret (.next iter))]
-                (if (reduced? ret)
-                  (f @ret)
-                  (recur ret)))
-              (f ret))))))
-
-     (defn into*
-       "Like `into`, but can take more than one collection, in which case
-        `xform` must accept that many values per step, as `map` does. The
-        result has the metadata of `to`."
-       ([] [])
-       ([to] to)
-       ([to from] (into to from))
-       ([to xform from] (into to xform from))
-       ([to xform from & more]
-        (let [iter (clojure.lang.TransformerIterator/createMulti
-                    xform
-                    (map #(clojure.lang.RT/iter %) (cons from more)))]
-          (if (instance? clojure.lang.IEditableCollection to)
-            (loop [trans (transient to)]
-              (if (.hasNext iter)
-                (recur (conj! trans (.next iter)))
-                (with-meta (persistent! trans) (meta to))))
-            (loop [coll to]
-              (if (.hasNext iter)
-                (recur (conj coll (.next iter)))
-                coll))))))
-
-     (defn empty*
-       "Like `clojure.core/empty`, but returns an empty vector for MapEntries
-        (where `empty` returns nil), so that they can be rebuilt with `conj`."
-       [coll]
-       (if (instance? clojure.lang.MapEntry coll) [] (empty coll)))
-
-     (defn array?
-       "Returns `true` if `x` is a Java array."
-       [x]
-       (and (some? x) (.isArray (class x))))
-
-     (let [reducer (fn [walker f state tree]
-                     (reduce
-                      (fn [[state replacement] node]
-                        (let [[state* node*] (walker f state node)]
-                          [state* (conj replacement node*)]))
-                      ;; Works only for Clojure because of this empty*
-                      [state (empty* tree)]
-                      tree))]
-       (defn postwalk-with-state
-         "Like `clojure.walk/postwalk` except f takes two args, a state and a tree,
-          and should output a new state and a new tree. As the tree is
-          walked, each time f is called the last state is passed to it. `state`
-          is the initial state."
-         [f state tree]
-         (if (coll? tree)
-           (let [[s t] (reducer postwalk-with-state f state tree)]
-             (f s (if (seq? t) (reverse t) t)))
-           (f state tree)))
-       (defn prewalk-with-state
-         "Like `clojure.walk/prewalk` except `f` takes two args, a state and a tree,
-          and should output a new state and a new tree. As the tree is
-          walked, each time f is called the last state is passed to it. `state`
-          is the initial state."
-         [f state tree]
-         (let [[new-state new-tree] (f state tree)]
-           (if (coll? new-tree)
-             (let [[s t] (reducer prewalk-with-state f new-state new-tree)]
-               [s (if (seq? t) (reverse t) t)])
-             [new-state new-tree]))))
-     ))
+(let [reducer (fn [walker f state tree]
+                (reduce
+                 (fn [[state replacement] node]
+                   (let [[state* node*] (walker f state node)]
+                     [state* (conj replacement node*)]))
+                 ;; A record can't be emptied, but it can be conjed onto.
+                 [state (if (record? tree) tree (empty* tree))]
+                 tree))
+      ;; The nodes of a seq were conjed onto the front of a list, so they
+      ;; are in reverse order. `into` reverses them back, and `empty` keeps
+      ;; the metadata.
+      fix-order (fn [t] (if (seq? t) (into (empty t) t) t))]
+  (defn postwalk-with-state
+    "Like `clojure.walk/postwalk` except `f` takes two args, a state and a
+     tree, and should output a new state and a new tree. As the tree is
+     walked, each time `f` is called the last state is passed to it.
+     `state` is the initial state. Returns [final-state new-tree]."
+    [f state tree]
+    (if (coll? tree)
+      (let [[s t] (reducer postwalk-with-state f state tree)]
+        (f s (fix-order t)))
+      (f state tree)))
+  (defn prewalk-with-state
+    "Like `clojure.walk/prewalk` except `f` takes two args, a state and a
+     tree, and should output a new state and a new tree. As the tree is
+     walked, each time `f` is called the last state is passed to it.
+     `state` is the initial state. Returns [final-state new-tree]."
+    [f state tree]
+    (let [[new-state new-tree] (f state tree)]
+      (if (coll? new-tree)
+        (let [[s t] (reducer prewalk-with-state f new-state new-tree)]
+          [s (fix-order t)])
+        [new-state new-tree]))))
 
 (defn pcomp
   "Like `clojure.core/comp`, but if an argument is a vector with `ifn?`
@@ -960,7 +1019,6 @@
   ([f coll] (keep f coll))
   ([f coll & colls] (apply sequence (comp (map f) (remove nil?)) coll colls)))
 
-
 (defn keepcat
   "Like `mapcat`, but discards the nils in the collections that `f`
    returns, the way `keep` discards nil results. Thus `f` should return
@@ -988,7 +1046,7 @@
 
 (let [t (fn [f]
           #(try (f %)
-             (catch #?(:clj Exception :cljs js/Error) e %)))]
+             (catch #?(:clj Exception :cljs :default) _ %)))]
   (defn postwalk*
     "Like `clojure.walk/postwalk` but when `f` throws an error, `f` instead
      acts like `identity`."
@@ -1041,23 +1099,19 @@
   [pred coll]
   (into #{} (remove pred) coll))
 
-#?(:clj
-   (do
-     (defn mapcatv
-       "Like mapcat, but returns a vector."
-       ([f coll]
-        (into [] (mapcat f) coll))
-       ([f coll & more]
-        ;; TODO add cljs version (not using into*)
-        (apply into* [] (mapcat f) coll more)))
+(defn mapcatv
+  "Like `mapcat`, but returns a vector."
+  ([f coll]
+   (into [] (mapcat f) coll))
+  ([f coll & more]
+   (apply into* [] (mapcat f) coll more)))
 
-     (defn mapcats
-       "Like mapcat, but returns a set."
-       ([f coll]
-        (into #{} (mapcat f) coll))
-       ([f coll & more]
-        ;; TODO add cljs version (not using into*)
-        (apply into* #{} (mapcat f) coll more)))))
+(defn mapcats
+  "Like `mapcat`, but returns a set."
+  ([f coll]
+   (into #{} (mapcat f) coll))
+  ([f coll & more]
+   (apply into* #{} (mapcat f) coll more)))
 
 (defn zip
   "Returns a lazy sequence of vectors, where the i:th vector contains the
@@ -1087,24 +1141,24 @@
    (apply maps vector coll1 coll2 more)))
 
 (defn keysv
-  "Returns a vector of the keys of m."
+  "Returns a vector of the keys of `m`."
   [m]
-  (into [] (map firstv) m))
+  (into [] (map key) m))
 
 (defn valsv
-  "Returns a vector of the values of m."
+  "Returns a vector of the values of `m`."
   [m]
-  (into [] (map secondv) m))
+  (into [] (map val) m))
 
 (defn keyss
-  "Returns a set of the keys of m."
+  "Returns a set of the keys of `m`."
   [m]
-  (into #{} (map firstv) m))
+  (into #{} (map key) m))
 
 (defn valss
-  "Returns a set of the values of m."
+  "Returns a set of the values of `m`."
   [m]
-  (into #{} (map secondv) m))
+  (into #{} (map val) m))
 
 (defn iterate-some
   "Like `iterate`, but stops when `f` returns nil."
@@ -1225,17 +1279,33 @@
   [coll]
   (some-> (next coll) vec))
 
-(defn lastv
-  "Returns the last element of `v`, a vector. More efficient than `last`
-   for vectors."
-  [v]
-  (v (dec (count v))))
-
 (defn transpose
   "Transposes `matrix`. `matrix` can be any collection of collections.
    Returns [] if `matrix` is empty."
   [matrix]
   (if (seq matrix) (apply zipv matrix) []))
+
+(defn- match-bounds
+  "The `[start end]` of each match of `re` in `s`, from left to right."
+  [re s]
+  #?(:clj
+     (let [m (re-matcher re s)]
+       (loop [acc []]
+         (if (.find m)
+           (recur (conj acc [(.start m) (.end m)]))
+           acc)))
+     :cljs
+     (let [flags (str/replace (.-flags re) "g" "")
+           re (js/RegExp. (.-source re) (str "g" flags))]
+       (loop [acc []]
+         (if-let [m (.exec re s)]
+           (let [start (.-index m)
+                 end (+ start (count (aget m 0)))]
+             ;; `exec` would find a zero-width match again and again.
+             (when (= start end)
+               (set! (.-lastIndex re) (inc end)))
+             (recur (conj acc [start end])))
+           acc)))))
 
 (defn splitr
   "Like `clojure.string/split`, but with a positive `limit` it splits from
@@ -1249,18 +1319,16 @@
   ([s re limit]
    (if (<= limit 0)
      (str/split s re limit)
-     (let [splits (str/split s re -1)
-           joins (map #(if (string? %) % (first %)) (re-seq re s))
-           n (count splits)]
-       (when-not (= (count joins) (dec n))
-         (throw (ex-info "splitr can't split on a regex that matches zero-width"
-                         {:s s :re re})))
-       (if (<= n limit)
-         splits
-         (let [head-count (- n (dec limit))]
-           (into [(interleave-str (take head-count splits)
-                                  (concat (take (dec head-count) joins) [""]))]
-                 (drop head-count splits))))))))
+     (let [bounds (match-bounds re s)
+           _ (when (some (fn [[start end]] (= start end)) bounds)
+               (throw (ex-info (str "splitr can't split on a regex that"
+                                    " matches zero-width")
+                               {:s s :re re})))
+           ;; The separators that split, which are the rightmost ones.
+           used (drop (- (count bounds) (dec limit)) bounds)
+           starts (cons 0 (map second used))
+           ends (concat (map first used) [(count s)])]
+       (mapv #(subs s %1 %2) starts ends)))))
 
 (letfn [(rec [parents-fn xs]
           (when-let [ps (seq (mapcat parents-fn xs))]
@@ -1341,8 +1409,9 @@
   (apply apply vector args))
 
 (defn reductions*
-  "Like `reductions`, but returns nil if coll is empty, instead of a seq
-   of length 1."
+  "Like `reductions`, but without `init` it returns nil if `coll` is empty,
+   instead of a seq of length 1. With `init` it is the same as
+   `reductions`."
   ([f coll] (if (empty? coll) nil (reductions f coll)))
   ([f init coll] (reductions f init coll)))
 
@@ -1397,11 +1466,13 @@
     (lazy-cat (shuffle coll) (infinite-shuffle coll))))
 
 (defn infinite-random-seq
-  "Returns a lazy seq of elements taken randomly from `coll`."
+  "Returns a lazy seq of elements taken randomly from `coll`, or nil if
+   `coll` is empty."
   [coll]
   (let [v (vec coll)
         n (count v)]
-    (repeatedly #(nth v (rand-int n)))))
+    (when (pos? n)
+      (repeatedly #(nth v (rand-int n))))))
 
 (defn- all-pairs* [f coll]
   (loop [pairs #{} left coll]
@@ -1481,33 +1552,42 @@
 
 (defn random-pick
   "Randomly picks a key in `chance-map`, where each value is the relative
-   chance for the key."
+   chance for the key. Returns nil if `chance-map` is empty."
   [chance-map]
-  (let [total (apply + (vals chance-map))]
-    (reduce (fn [left [k v]]
-              (if (> left v)
-                (- left v)
-                (reduced k)))
-            (rand total)
-            chance-map)))
+  (when (seq chance-map)
+    (let [total (apply + (vals chance-map))]
+      (reduce (fn [left [k v]]
+                (if (> left v)
+                  (- left v)
+                  (reduced k)))
+              (rand total)
+              chance-map))))
 
 (defn chance
   "Returns true with the given probability."
   [probability]
   (< (rand) probability))
 
-#?(:clj
-   (defn random-string
-     "Create a random URL and filename safe base64 encoded string with the
-      given number of bytes of randomness. If no argument is given,
-      defaults to 16 bytes."
-     ([] (random-string 16))
-     ([random-bytes]
+(defn random-string
+  "Create a random URL and filename safe base64 encoded string with the
+   given number of bytes of randomness. If no argument is given, defaults
+   to 16 bytes. In ClojureScript it needs `crypto.getRandomValues`, which
+   browsers and Node 19+ have."
+  ([] (random-string 16))
+  ([random-bytes]
+   #?(:clj
       (let [bytes (byte-array random-bytes)]
         (.nextBytes (java.security.SecureRandom.) bytes)
         (-> (java.util.Base64/getUrlEncoder)
           (.withoutPadding)
-          (.encodeToString bytes))))))
+          (.encodeToString bytes)))
+      :cljs
+      (let [bytes (js/Uint8Array. random-bytes)]
+        (.getRandomValues js/crypto bytes)
+        (-> (js/btoa (.apply (.-fromCharCode js/String) nil bytes))
+          (str/replace "+" "-")
+          (str/replace "/" "_")
+          (str/replace #"=+$" ""))))))
 
 (defn- empty-map
   "An empty map to collect results in, of the same type as `m` and with its
@@ -1586,11 +1666,7 @@
   [m keyseq]
   (apply dissoc m keyseq))
 
-(defn replace-keys
-  "For any key in `m`, replaces it with (`rmap` key) if it exists in `rmap`.
-   All the replacements are done at once, so keys can be swapped."
-  [m rmap]
-  (set/rename-keys m rmap))
+(defalias rename-keys set/rename-keys)
 
 (defn select-random-keys
   "Returns a map with `num` mappings from `m`, selected randomly."
@@ -1748,9 +1824,12 @@
   (let [combine-entry (fn [m e]
                         (let [[k v] e]
                           (if (contains? m k)
-                            (if (or (map? v) (nil? v))
-                              (assoc m k (merge-nested f (get m k) v))
-                              (assoc m k (f (get m k) v)))
+                            (let [old (get m k)]
+                              (if (or (nil? v)
+                                      (and (map? v)
+                                           (or (map? old) (nil? old))))
+                                (assoc m k (merge-nested f old v))
+                                (assoc m k (f old v))))
                             (assoc m k v))))
         combine2 (fn [m m2]
                    (reduce combine-entry m (seq m2)))]
@@ -1898,15 +1977,24 @@
 (defn current-time-ms
   "Returns the current time in ms."
   []
-  #?(:cljs (.getTime (js/Date.))
+  #?(:cljs (.now js/Date)
      :clj (System/currentTimeMillis)))
 
 #?(:clj
    (defn current-time-nanos
-     "Returns the current time in ns."
+     "Returns the value (a long) of a high-resolution clock in ns. The
+      clock has an arbitrary origin, so the value is only useful for
+      measuring elapsed time."
      ^long
      []
-     (System/nanoTime)))
+     (System/nanoTime))
+   :cljs
+   (defn current-time-nanos
+     "Returns the value (a double) of a high-resolution clock in ns. The
+      clock has an arbitrary origin, so the value is only useful for
+      measuring elapsed time."
+     []
+     (* 1e6 (.now js/performance))))
 
 (defn current-time-secs
   "Returns the current time in seconds, as a double."
@@ -1959,12 +2047,13 @@
     [& syms]
     (zipmap (map keyword syms) syms))
 
-  (letfn [(expand [[x :as s]]
+  (letfn [(cond*-clauses [[x :as s]]
             (when (seq s)
               (if (vector? x)
                 (let [[cond-exp & then] x]
-                  (cons cond-exp (cons `(do ~@then) (expand (rest s)))))
-                (concat (take 2 s) (expand (drop 2 s))))))]
+                  (cons cond-exp
+                        (cons `(do ~@then) (cond*-clauses (rest s)))))
+                (concat (take 2 s) (cond*-clauses (drop 2 s))))))]
     (defmacro cond*
       "Like `cond`, but each test-expr pair may, but doesn't have to, be
        wrapped in a vector for readability. The vector may have more than
@@ -1972,15 +2061,19 @@
        wrapped in a `do`."
       {:style/indent 0}
       [& args]
-      `(cond ~@(expand args))))
+      `(cond ~@(cond*-clauses args))))
 
   (defmacro deftype-
-    "Like `deftype`, but the constructor, ->`name`, will be private."
+    "Like `deftype`, but the constructor, ->`name`, will be private. In
+     ClojureScript, where vars can't be altered at runtime, it is the same
+     as `deftype`."
     {:style/indent [2 nil nil [:defn]]}
     [name & decls]
-    `(do (deftype ~name ~@decls)
-         (alter-meta! (var ~(symbol (str "->" name))) assoc :private true)
-         ~name))
+    (if (:ns &env)
+      `(deftype ~name ~@decls)
+      `(do (deftype ~name ~@decls)
+           (alter-meta! (var ~(symbol (str "->" name))) assoc :private true)
+           ~name)))
 
   (defmacro with-gensyms
     "Let binds the symbols in `syms` to gensyms around `body`."
@@ -1990,38 +2083,38 @@
                              [sym `(gensym ~(str sym))]))]
        ~@body)))
 
-(defn- x!-sym? [sym x]
-  (and (symbol? sym)
-       (> (count (str sym)) 2)
-       (str/starts-with? (str sym) (str x "!"))))
-
-(defn- o!-sym? [sym]
-  (x!-sym? sym "o"))
-
-(defn- g!-sym? [sym]
-  (x!-sym? sym "g"))
-
-(defn- o!-sym-to-g!-sym [sym]
-  (symbol (str "g!" (subs (str sym) 2))))
-
-(defn- defmacro!-args-fix
-  "Handles optional arguments for defmacro!. Given a set of arguments to
-   `defmacro`, with optional docstring and attr-map, return a vector
-   where nils have been inserted for missing optional arguments, and
-   docstring and attr-map, if they exist, have been wrapped in
-   vector (for splicing)."
-  [& [name docstring attr-map args & body :as all]]
-  (if-not (string? docstring)
-    (apply defmacro!-args-fix name "" (drop 1 all))
-    (if-not (map? attr-map)
-      (apply defmacro!-args-fix name docstring {} (drop 2 all))
-      [name
-       (when (seq docstring) [docstring])
-       (when (seq attr-map) [attr-map])
-       args
-       body])))
-
 (deftime
+  (defn- x!-sym? [sym x]
+    (and (symbol? sym)
+         (> (count (str sym)) 2)
+         (str/starts-with? (str sym) (str x "!"))))
+
+  (defn- o!-sym? [sym]
+    (x!-sym? sym "o"))
+
+  (defn- g!-sym? [sym]
+    (x!-sym? sym "g"))
+
+  (defn- o!-sym-to-g!-sym [sym]
+    (symbol (str "g!" (subs (str sym) 2))))
+
+  (defn- defmacro!-args-fix
+    "Handles optional arguments for defmacro!. Given a set of arguments to
+     `defmacro`, with optional docstring and attr-map, return a vector
+     where nils have been inserted for missing optional arguments, and
+     docstring and attr-map, if they exist, have been wrapped in
+     vector (for splicing)."
+    [& [name docstring attr-map args & body :as all]]
+    (if-not (string? docstring)
+      (apply defmacro!-args-fix name "" (drop 1 all))
+      (if-not (map? attr-map)
+        (apply defmacro!-args-fix name docstring {} (drop 2 all))
+        [name
+         (when (seq docstring) [docstring])
+         (when (seq attr-map) [attr-map])
+         args
+         body])))
+
   (defmacro defmacro-g!
     "Like defmacro, but symbols starting with g! in the body will be
      let-bound to gensyms. This is the g!-part of `defmacro!`, which expands
@@ -2053,7 +2146,11 @@
          `(let [~~@(interleave gs os)]
             ~~@body))))
 
-  (defmacro! print-intermediate-results [& body]
+  (defmacro! print-intermediate-results
+    "Evaluates `body`, and prints the value of each call in it, and of each
+     symbol that is an argument to a call and doesn't name a var. Lazy seqs
+     are printed with at most 20 elements. For debugging."
+    [& body]
     (letfn [(printer [real-exp original-exp]
               `(let ~[g!r real-exp]
                  (println '~original-exp " = "
@@ -2132,8 +2229,12 @@
     "Like `defn` but the function will be memoized with `memoize`."
     {:style/indent :defn}
     [& args]
-    `(do (defn ~@args)
-         (alter-var-root (var ~(first args)) memoize)))
+    (let [name (first args)]
+      (if (:ns &env)
+        `(do (defn ~@args)
+             (set! ~name (memoize ~name)))
+        `(do (defn ~@args)
+             (alter-var-root (var ~name) memoize)))))
 
   ;; Can't use macroexpand like this in ClojureScript, that's why
   ;; it's only defined in Clojure
@@ -2180,15 +2281,6 @@
        [& msg]
        (throw (Error. (apply str msg))))
 
-     (defn throw-ex
-       "Throws an `Exception` whose message is the concatenation of `msg`."
-       [& msg]
-       (throw (Exception. (apply str msg))))
-
-     (defn throw-info
-       "Throws an `ex-info` with the given `msg` and data `map`."
-       [msg map]
-       (throw (ex-info msg map)))
 
      (defmacro take-at-least-ms
        "Execute `body` and return its value. If it takes less than `ms` ms,
@@ -2204,6 +2296,17 @@
             (println "WARNING:" (current-thread-name)
                      "took longer than expected to execute" '~body))
           result#))))
+
+(defn throw-ex
+  "Throws an `Exception` (in ClojureScript an `Error`) whose message is the
+   concatenation of `msg`."
+  [& msg]
+  (throw (#?(:clj Exception. :cljs js/Error.) (apply str msg))))
+
+(defn throw-info
+  "Throws an `ex-info` with the given `msg` and data `map`."
+  [msg map]
+  (throw (ex-info msg map)))
 
 (defn leven-dist
   "Returns the Levenshtein distance between `s1` and `s2`."
@@ -2229,7 +2332,8 @@
       (zero? len1) len2
       (zero? len2) len1
       :else
-      (let [row (range (inc len2))]
+      ;; A vector, since the rows are read with `nth`.
+      (let [row (vec (range (inc len2)))]
         (last
          (reduce (fn [prev-row [i c1]]
                    (reduce (fn [curr-row [j c2]]
@@ -2331,7 +2435,7 @@
        []
        (.nextInt r))))
 
-(impl/make-v-and-str-fns []
+(impl/make-v-and-str-fns [normalize-by-sum-str]
   normalize-by-sum)
 
 ;;;; Printing
@@ -2378,12 +2482,17 @@
   [x]
   (pprint x) (println) x)
 
-#?(:clj
-   (defn print-ex
-     "Prints the message, data and stack trace of the exception `e` to
-      `*err*`."
-     [e]
+(defn print-ex
+  "Prints the message, data and stack trace of the exception `e` to
+   `*err*`."
+  [e]
+  #?(:clj
      (binding [*out* *err*]
        (println (ex-message e))
        (pp/pprint (ex-data e))
-       (.printStackTrace e))))
+       (.printStackTrace e *err*))
+     :cljs
+     (binding [*print-fn* *print-err-fn*]
+       (println (ex-message e))
+       (pp/pprint (ex-data e))
+       (println (.-stack e)))))

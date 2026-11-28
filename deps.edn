@@ -1,13 +1,27 @@
-{:paths ["src" "test"]
+{:paths ["src"]
  :deps
  {org.clojure/clojure {:mvn/version "1.12.3"}
-  net.mikera/core.matrix {:local/root "/home/oskar/code/core.matrix"}
   com.rpl/specter {:local/root "/home/oskar/code/specter"}
-  org.clojure/tools.namespace {:mvn/version "1.5.0"}
   tools.macro/tools.macro {:local/root "/home/oskar/code/tools.macro"}
-  org.clojure/core.match {:mvn/version "1.1.0"}
   fipp/fipp {:mvn/version "0.6.26"}
   better-cond/better-cond {:mvn/version "2.1.5"}
-  net.cgrand/macrovich {:mvn/version "0.2.2"}
-  }
- }
+  net.cgrand/macrovich {:mvn/version "0.2.2"}}
+ :aliases
+ {
+  ;; For the REPL.
+  :dev
+  {:extra-paths ["test"]
+   :extra-deps {org.clojure/tools.namespace {:mvn/version "1.5.0"}}}
+
+  ;; clojure -M:test
+  :test
+  {:extra-paths ["test"]
+   :main-opts ["-m" "oskarkv.test-runner"]}
+
+  ;; clojure -M:cljs-test && node target/cljs-test/main.js
+  :cljs-test
+  {:extra-paths ["test"]
+   :extra-deps {org.clojure/clojurescript {:mvn/version "1.11.132"}}
+   :main-opts ["-m" "cljs.main" "-t" "node"
+               "-d" "target/cljs-test" "-o" "target/cljs-test/main.js"
+               "-c" "oskarkv.test-runner"]}}}

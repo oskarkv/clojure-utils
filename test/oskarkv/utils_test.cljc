@@ -8,7 +8,11 @@
      some->$ some->>$ some+>$ some+>>$
      cond->$ cond->>$ cond+>$ cond+>>$
      fn-> fn->> fn+> fn+>>
-     if-lets when-lets if-somes when-somes]]))
+     if-lets when-lets if-somes when-somes]])
+  ;; The test macros below are defined in Clojure, so ClojureScript has to
+  ;; load them from the Clojure side of this file.
+  #?(:cljs (:require-macros [oskarkv.utils-test :refer [same-as-lazy
+                                                        runs-once]])))
 
 (deftest ordinal-functions
   (is (= (u/third (range 10)) 2))
@@ -106,7 +110,8 @@
   (is (= (u/butlast-str '(1 2 3)) "12"))
   (is (= (u/rangev 3) [0 1 2]))
   (is (= (u/range-str 3) "012"))
-  (is (nil? (find-var 'oskarkv.utils/filterv))))
+  #?(:clj
+     (is (nil? (find-var 'oskarkv.utils/filterv)))))
 
 (deftest keepcat
   (testing "nils inside the collections f returns are discarded"
@@ -200,13 +205,6 @@
       (is (sorted? r))
       (is (= {:tag 1} (meta r))))))
 
-(deftest replace-keys
-  (is (= {:b 1 :c 2} (u/replace-keys {:a 1 :c 2} {:a :b})))
-  (is (= {:b 1 :a 2} (u/replace-keys {:a 1 :b 2} {:a :b :b :a}))
-      "keys can be swapped")
-  (is (= {:a 1} (u/replace-keys {:a 1} {:a :a})))
-  (is (= {:a 1} (u/replace-keys {:a 1} {:x :y}))))
-
 (deftest keys-of-val
   (is (= #{:a :c} (u/keys-of-val {:a 1 :b 2 :c 1} 1)))
   (is (= #{:a} (u/keys-of-val {:a nil :b 1} nil)))
@@ -244,9 +242,9 @@
   (is (= {:a 1} (u/assoc-ins {} [:a] 1)))
   (is (= {:a {:b 1} :c 2} (u/assoc-ins {} [:a :b] 1 [:c] 2)))
   (is (= {:a 1 :b 2 :c 3} (u/assoc-ins {} [:a] 1 [:b] 2 [:c] 3)))
-  (is (thrown? clojure.lang.ExceptionInfo
+  (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo)
                (u/assoc-ins {} [:a] 1 [:b])))
-  (is (thrown? clojure.lang.ExceptionInfo
+  (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo)
                (u/assoc-ins {} [:a] 1 [:b] 2 [:c]))))
 
 (deftest move-and-swap
@@ -454,13 +452,14 @@
   (is (= {} (u/empty* {1 2})))
   (is (= '() (u/empty* '(1 2)))))
 
-(deftest array-predicate
-  (is (u/array? (int-array 3)))
-  (is (u/array? (object-array 0)))
-  (is (u/array? (make-array String 2)))
-  (is (not (u/array? [1 2])))
-  (is (not (u/array? "abc")))
-  (is (false? (u/array? nil))))
+#?(:clj
+   (deftest array-predicate
+     (is (u/array? (int-array 3)))
+     (is (u/array? (object-array 0)))
+     (is (u/array? (make-array String 2)))
+     (is (not (u/array? [1 2])))
+     (is (not (u/array? "abc")))
+     (is (false? (u/array? nil)))))
 
 (deftest transduce-star
   (testing "with one collection it is transduce"
@@ -539,35 +538,40 @@
     (is (= ["a,b,"] (u/splitr "a,b," #"," 1)))
     (is (= [""] (u/splitr "" #"," 2))))
   (testing "a regex that matches zero-width can't be lined up with the parts"
-    (is (thrown? clojure.lang.ExceptionInfo (u/splitr "abc" #"" 2)))))
+    (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo)
+                 (u/splitr "abc" #"" 2)))))
 
-(deftest take-at-least-ms
-  (testing "ms is evaluated once"
-    (let [n (atom 0)]
-      (u/take-at-least-ms (do (swap! n inc) 5) nil)
-      (is (= 1 @n))))
-  (testing "it sleeps for the remaining time, and returns the value of the body"
-    (let [start (System/nanoTime)
-          result (u/take-at-least-ms 50 :done)
-          elapsed-ms (/ (- (System/nanoTime) start) 1e6)]
-      (is (= :done result))
-      (is (>= elapsed-ms 45))))
-  (testing "it prints a warning when the body takes too long"
-    (let [result (atom nil)
-          out (with-out-str
-                (reset! result (u/take-at-least-ms 1 (Thread/sleep 20) :slow)))]
-      (is (= :slow @result))
-      (is (str/includes? out "WARNING:")))))
+#?(:clj
+   (deftest take-at-least-ms
+     (testing "ms is evaluated once"
+       (let [n (atom 0)]
+         (u/take-at-least-ms (do (swap! n inc) 5) nil)
+         (is (= 1 @n))))
+     (testing (str "it sleeps for the remaining time, and returns the value"
+                   " of the body")
+       (let [start (System/nanoTime)
+             result (u/take-at-least-ms 50 :done)
+             elapsed-ms (/ (- (System/nanoTime) start) 1e6)]
+         (is (= :done result))
+         (is (>= elapsed-ms 45))))
+     (testing "it prints a warning when the body takes too long"
+       (let [result (atom nil)
+             out (with-out-str
+                   (reset! result
+                           (u/take-at-least-ms 1 (Thread/sleep 20) :slow)))]
+         (is (= :slow @result))
+         (is (str/includes? out "WARNING:"))))))
 
-(deftest threads
-  (is (= (.getId (Thread/currentThread)) (u/current-thread-id)))
-  (is (= (.getName (Thread/currentThread)) (u/current-thread-name)))
-  (let [result (promise)]
-    (u/start-new-thread "test-worker"
-      (deliver result [(u/current-thread-name) (u/current-thread-id)]))
-    (let [[thread-name thread-id] (deref result 5000 [nil nil])]
-      (is (= "test-worker" thread-name))
-      (is (not= (u/current-thread-id) thread-id)))))
+#?(:clj
+   (deftest threads
+     (is (= (.getId (Thread/currentThread)) (u/current-thread-id)))
+     (is (= (.getName (Thread/currentThread)) (u/current-thread-name)))
+     (let [result (promise)]
+       (u/start-new-thread "test-worker"
+         (deliver result [(u/current-thread-name) (u/current-thread-id)]))
+       (let [[thread-name thread-id] (deref result 5000 [nil nil])]
+         (is (= "test-worker" thread-name))
+         (is (not= (u/current-thread-id) thread-id))))))
 
 (deftest printing
   (let [run (fn [f & args]
@@ -587,29 +591,33 @@
       (is (= 1 r))
       (is (= "1" (str/trim out))))))
 
-(deftest rand-int-all-bits
-  (is (integer? (u/rand-int-all-bits)))
-  (is (> (count (set (repeatedly 20 u/rand-int-all-bits))) 1)))
+#?(:clj
+   (deftest rand-int-all-bits
+     (is (integer? (u/rand-int-all-bits)))
+     (is (> (count (set (repeatedly 20 u/rand-int-all-bits))) 1))))
 
 ;;; Macros
 
-(u/defalias test-alias-of-inc inc)
-(u/defalias test-alias-of-and and)
+#?(:clj
+   (u/defalias test-alias-of-inc inc))
+#?(:clj
+   (u/defalias test-alias-of-and and))
 
-(deftest defalias
-  (let [m (meta #'test-alias-of-inc)]
-    (is (= 'test-alias-of-inc (:name m)))
-    (is (= (the-ns 'oskarkv.utils-test) (:ns m)))
-    (is (= (:doc (meta #'inc)) (:doc m)))
-    (is (= (:arglists (meta #'inc)) (:arglists m))))
-  (is (= 2 (test-alias-of-inc 1)))
-  (testing "an alias of a macro is a macro"
-    (is (:macro (meta #'test-alias-of-and)))
-    (is (= 3 (test-alias-of-and 1 3))))
-  (testing "aliases made by utils"
-    (is (= 'invert-map (:name (meta #'u/invert-map))))
-    (is (= (the-ns 'oskarkv.utils) (:ns (meta #'u/invert-map))))
-    (is (= 'pprint (:name (meta #'u/pprint))))))
+#?(:clj
+   (deftest defalias
+     (let [m (meta #'test-alias-of-inc)]
+       (is (= 'test-alias-of-inc (:name m)))
+       (is (= (the-ns 'oskarkv.utils-test) (:ns m)))
+       (is (= (:doc (meta #'inc)) (:doc m)))
+       (is (= (:arglists (meta #'inc)) (:arglists m))))
+     (is (= 2 (test-alias-of-inc 1)))
+     (testing "an alias of a macro is a macro"
+       (is (:macro (meta #'test-alias-of-and)))
+       (is (= 3 (test-alias-of-and 1 3))))
+     (testing "aliases made by utils"
+       (is (= 'invert-map (:name (meta #'u/invert-map))))
+       (is (= (the-ns 'oskarkv.utils) (:ns (meta #'u/invert-map))))
+       (is (= 'pprint (:name (meta #'u/pprint)))))))
 
 (deftest with-gensyms
   (is (= [true true false]
@@ -669,160 +677,174 @@
         (swap! cell dec))
       (is (= [3 2 1] @seen)))))
 
-(u/deftype- TestPrivateType [a])
+#?(:clj
+   (u/deftype- TestPrivateType [a]))
 
-(deftest deftype-
-  (is (:private (meta #'->TestPrivateType)))
-  (is (= 1 (.a (TestPrivateType. 1))))
-  (is (= 1 (.a (@#'->TestPrivateType 1)))))
+#?(:clj
+   (deftest deftype-
+     (is (:private (meta #'->TestPrivateType)))
+     (is (= 1 (.a (TestPrivateType. 1))))
+     (is (= 1 (.a (@#'->TestPrivateType 1))))))
 
-(u/defmacro! test-square [o!x]
-  `(* ~g!x ~g!x))
+#?(:clj
+   (u/defmacro! test-square [o!x]
+     `(* ~g!x ~g!x)))
 
-(u/defmacro! test-swap-pair
-  "Returns [b a], and `a` is evaluated first."
-  [a b]
-  `(let [~g!tmp ~a]
-     [~b ~g!tmp]))
+#?(:clj
+   (u/defmacro! test-swap-pair
+     "Returns [b a], and `a` is evaluated first."
+     [a b]
+     `(let [~g!tmp ~a]
+        [~b ~g!tmp])))
 
-(deftest defmacro-bang
-  (testing "o! arguments are evaluated once"
-    (let [n (atom 0)]
-      (is (= 9 (test-square (do (swap! n inc) 3))))
-      (is (= 1 @n))))
-  (testing "g! symbols are gensyms"
-    (is (= [7 5] (let [tmp 5] (test-swap-pair tmp 7)))))
-  (testing "the docstring is kept"
-    (is (= "Returns [b a], and `a` is evaluated first."
-           (:doc (meta #'test-swap-pair))))))
+#?(:clj
+   (deftest defmacro-bang
+     (testing "o! arguments are evaluated once"
+       (let [n (atom 0)]
+         (is (= 9 (test-square (do (swap! n inc) 3))))
+         (is (= 1 @n))))
+     (testing "g! symbols are gensyms"
+       (is (= [7 5] (let [tmp 5] (test-swap-pair tmp 7)))))
+     (testing "the docstring is kept"
+       (is (= "Returns [b a], and `a` is evaluated first."
+              (:doc (meta #'test-swap-pair)))))))
 
 ;;;; Threading
 ;; ----------------------------------------------------------------- helpers
 
-(def first-cfg {:pos :first :glue :plain :structural? false})
-(def last-cfg {:pos :last :glue :plain :structural? false})
-(def first+cfg (assoc first-cfg :structural? true))
-(def last+cfg (assoc last-cfg :structural? true))
+#?(:clj
+   (do
+     (def first-cfg {:pos :first :glue :plain :structural? false})
+     (def last-cfg {:pos :last :glue :plain :structural? false})
+     (def first+cfg (assoc first-cfg :structural? true))
+     (def last+cfg (assoc last-cfg :structural? true))))
 
-(defn- ex
-  "Expands in this namespace, so that `map` etc. and our macros resolve.
-   `expand` is private, so it is reached through its var."
-  [cfg init forms]
-  (binding [*ns* (the-ns 'oskarkv.utils-test)]
-    (@#'u/expand cfg init forms)))
+#?(:clj
+   (defn- ex
+     "Expands in this namespace, so that `map` etc. and our macros resolve.
+      `expand` is private, so it is reached through its var."
+     [cfg init forms]
+     (binding [*ns* (the-ns 'oskarkv.utils-test)]
+       (@#'u/expand cfg init forms))))
 
 ;; ------------------------------------------------------- exact expansions
 
-(deftest fusion-expansion
-  (testing "adjacent transducer steps become one sequence"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (do-something $)
-              $ (clojure.core/sequence
-                 (clojure.core/comp (map f) (map g) (filter h)) $)
-              $ (do-something-else $)]
-              $)
-           (ex last-cfg 's '[do-something (map f) (map g) (filter h)
-                             do-something-else]))))
-  (testing "a lone transducer call is left alone"
-    (is (= '(clojure.core/let [$ s $ (map f $)] $)
-           (ex last-cfg 's '[(map f)]))))
-  (testing "steps the user already wrote with $ fuse too"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (clojure.core/sequence
-                 (clojure.core/comp (map f) (map g)) $)]
-              $)
-           (ex last-cfg 's '[(map f $) (map g $)]))))
-  (testing "thread-first does not fuse: the collection isn't last"
-    (is (= '(clojure.core/let [$ s $ (map $ f) $ (map $ g)] $)
-           (ex first-cfg 's '[(map f) (map g)]))))
-  (testing "multi-collection map and partition-all with a step don't fuse"
-    (is (= '(clojure.core/let [$ s $ (map f c2 $) $ (map g $)] $)
-           (ex last-cfg 's '[(map f c2 $) (map g $)])))
-    (is (= '(clojure.core/let [$ s $ (partition-all 3 2 $) $ (map g $)] $)
-           (ex last-cfg 's '[(partition-all 3 2) (map g)]))))
-  (testing "bare symbols fuse when they are 0-arity transducers"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (clojure.core/sequence
-                 (clojure.core/comp (distinct) (map f)) $)]
-              $)
-           (ex last-cfg 's '[distinct (map f)])))))
+#?(:clj
+   (deftest fusion-expansion
+     (testing "adjacent transducer steps become one sequence"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (do-something $)
+                 $ (clojure.core/sequence
+                    (clojure.core/comp (map f) (map g) (filter h)) $)
+                 $ (do-something-else $)]
+                 $)
+              (ex last-cfg 's '[do-something (map f) (map g) (filter h)
+                                do-something-else]))))
+     (testing "a lone transducer call is left alone"
+       (is (= '(clojure.core/let [$ s $ (map f $)] $)
+              (ex last-cfg 's '[(map f)]))))
+     (testing "steps the user already wrote with $ fuse too"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (clojure.core/sequence
+                    (clojure.core/comp (map f) (map g)) $)]
+                 $)
+              (ex last-cfg 's '[(map f $) (map g $)]))))
+     (testing "thread-first does not fuse: the collection isn't last"
+       (is (= '(clojure.core/let [$ s $ (map $ f) $ (map $ g)] $)
+              (ex first-cfg 's '[(map f) (map g)]))))
+     (testing "multi-collection map and partition-all with a step don't fuse"
+       (is (= '(clojure.core/let [$ s $ (map f c2 $) $ (map g $)] $)
+              (ex last-cfg 's '[(map f c2 $) (map g $)])))
+       (is (= '(clojure.core/let [$ s $ (partition-all 3 2 $) $ (map g $)] $)
+              (ex last-cfg 's '[(partition-all 3 2) (map g)]))))
+     (testing "bare symbols fuse when they are 0-arity transducers"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (clojure.core/sequence
+                    (clojure.core/comp (distinct) (map f)) $)]
+                 $)
+              (ex last-cfg 's '[distinct (map f)]))))))
 
-(deftest dollar-in-args-may-start-but-not-continue-a-run
-  (is (= '(clojure.core/let
-           [$ (range 10)
-            $ (filter odd? $)
-            $ (clojure.core/sequence
-               (clojure.core/comp (map (fn* [p1] (- p1 (first $)))) (map inc))
-               $)]
-            $)
-         (ex last-cfg
-             '(range 10)
-             '[(filter odd?)
-               (map (fn* [p1] (- p1 (first $))) $)
-               (map inc)]))))
+#?(:clj
+   (deftest dollar-in-args-may-start-but-not-continue-a-run
+     (is (= '(clojure.core/let
+              [$ (range 10)
+               $ (filter odd? $)
+               $ (clojure.core/sequence
+                  (clojure.core/comp (map (fn* [p1] (- p1 (first $))))
+                                     (map inc))
+                  $)]
+               $)
+            (ex last-cfg
+                '(range 10)
+                '[(filter odd?)
+                  (map (fn* [p1] (- p1 (first $))) $)
+                  (map inc)])))))
 
-(deftest number-expansion
-  (is (= '(clojure.core/let [$ s $ (f $) $ (clojure.core/nth $ 3) $ (g $)] $)
-         (ex first-cfg 's '[f 3 g])))
-  (is (= '(clojure.core/let [$ s $ (f $) $ (clojure.core/nth $ 3) $ (g $)] $)
-         (ex last-cfg 's '[f 3 g]))))
+#?(:clj
+   (deftest number-expansion
+     (is (= '(clojure.core/let [$ s $ (f $) $ (clojure.core/nth $ 3) $ (g $)] $)
+            (ex first-cfg 's '[f 3 g])))
+     (is (= '(clojure.core/let [$ s $ (f $) $ (clojure.core/nth $ 3) $ (g $)] $)
+            (ex last-cfg 's '[f 3 g])))))
 
-(deftest structural-expansion
-  (testing "the example from the design discussion"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (let [x int]
-                  (clojure.core/sequence
-                   (clojure.core/comp (map x) (map str)) $))
-              $ (if true (f $) (g $))]
-              $)
-           (ex last+cfg 's '[(let [x int] (map x) (map str))
-                             (if true f g)]))))
-  (testing "when and an else-less if pass the value through"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (if (seq $)
-                  (clojure.core/sequence
-                   (clojure.core/comp (map f) (filter g)) $)
-                  $)
-              $ (if (> (count $) 100) (take 100 $) $)]
-              $)
-           (ex last+cfg 's '[(when (seq $) (map f) (filter g))
-                             (if (> (count $) 100) (take 100))]))))
-  (testing "case threads the results and adds a default"
-    (is (= '(clojure.core/let
-             [$ s $ (case $ 1 (dec $) 2 (inc $) $)]
-              $)
-           (ex first+cfg 's '[(case $ 1 dec 2 inc)]))))
-  (testing "condp threads the results and adds a default"
-    (is (= '(clojure.core/let
-             [$ s $ (condp < $ 10 (inc $) 3 (dec $) $)]
-              $)
-           (ex first+cfg 's '[(condp < $ 10 inc 3 dec)]))))
-  (testing "a :>> function is left alone"
-    (is (= '(clojure.core/let
-             [$ s $ (condp re-find $ "b" :>> count $)]
-              $)
-           (ex first+cfg 's '[(condp re-find $ "b" :>> count)]))))
-  (testing "when-lets becomes if-lets"
-    (is (= '(clojure.core/let
-             [$ s $ (oskarkv.utils/if-lets [a 1 b 2] (f $) $)]
-              $)
-           (ex first+cfg 's '[(when-lets [a 1 b 2] f)])))))
+#?(:clj
+   (deftest structural-expansion
+     (testing "the example from the design discussion"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (let [x int]
+                     (clojure.core/sequence
+                      (clojure.core/comp (map x) (map str)) $))
+                 $ (if true (f $) (g $))]
+                 $)
+              (ex last+cfg 's '[(let [x int] (map x) (map str))
+                                (if true f g)]))))
+     (testing "when and an else-less if pass the value through"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (if (seq $)
+                     (clojure.core/sequence
+                      (clojure.core/comp (map f) (filter g)) $)
+                     $)
+                 $ (if (> (count $) 100) (take 100 $) $)]
+                 $)
+              (ex last+cfg 's '[(when (seq $) (map f) (filter g))
+                                (if (> (count $) 100) (take 100))]))))
+     (testing "case threads the results and adds a default"
+       (is (= '(clojure.core/let
+                [$ s $ (case $ 1 (dec $) 2 (inc $) $)]
+                 $)
+              (ex first+cfg 's '[(case $ 1 dec 2 inc)]))))
+     (testing "condp threads the results and adds a default"
+       (is (= '(clojure.core/let
+                [$ s $ (condp < $ 10 (inc $) 3 (dec $) $)]
+                 $)
+              (ex first+cfg 's '[(condp < $ 10 inc 3 dec)]))))
+     (testing "a :>> function is left alone"
+       (is (= '(clojure.core/let
+                [$ s $ (condp re-find $ "b" :>> count $)]
+                 $)
+              (ex first+cfg 's '[(condp re-find $ "b" :>> count)]))))
+     (testing "when-lets becomes if-lets"
+       (is (= '(clojure.core/let
+                [$ s $ (oskarkv.utils/if-lets [a 1 b 2] (f $) $)]
+                 $)
+              (ex first+cfg 's '[(when-lets [a 1 b 2] f)]))))))
 
-(deftest fn-expansion
-  (is (= '(clojure.core/fn
-           [$]
-           (clojure.core/let [$ (inc $) $ (inc $)] $))
-         (@#'u/expand-fn first-cfg '[inc inc])))
-  (is (= '(clojure.core/fn
-           [$]
-           (clojure.core/sequence (clojure.core/comp (map f) (filter g)) $))
-         (@#'u/expand-fn last-cfg '[(map f) (filter g)])))
-  (is (= '(clojure.core/fn [$] $) (@#'u/expand-fn first-cfg []))))
+#?(:clj
+   (deftest fn-expansion
+     (is (= '(clojure.core/fn
+              [$]
+              (clojure.core/let [$ (inc $) $ (inc $)] $))
+            (@#'u/expand-fn first-cfg '[inc inc])))
+     (is (= '(clojure.core/fn
+              [$]
+              (clojure.core/sequence (clojure.core/comp (map f) (filter g)) $))
+            (@#'u/expand-fn last-cfg '[(map f) (filter g)])))
+     (is (= '(clojure.core/fn [$] $) (@#'u/expand-fn first-cfg [])))))
 
 ;; --------------------------------------------------------------- behaviour
 
@@ -837,7 +859,8 @@
   (is (= 2 (->$ [1 2 3] 1)))
   (is (= 4 (->>$ (range 10) (map inc) 3)))
   (is (= "c" (->$ ["a" "b" "c"] (conj "z") 2)))
-  (is (thrown? IndexOutOfBoundsException (->$ [1 2 3] 5))))
+  (is (thrown? #?(:clj IndexOutOfBoundsException :cljs js/Error)
+               (->$ [1 2 3] 5))))
 
 (deftest dollar-placement
   (is (= 5 (->>$ 5 (- 10 $) (- 10 $))))
@@ -881,27 +904,31 @@
                  (map dec)
                  vec)))))
 
-(def calls (atom []))
+#?(:clj
+   (def calls (atom [])))
 
-(defn xf-log [tag]
-  (map (fn [x] (swap! calls conj [tag x]) x)))
+#?(:clj
+   (defn xf-log [tag]
+     (map (fn [x] (swap! calls conj [tag x]) x))))
 
 ;; Registration has to happen before the first use is compiled, so it can't
 ;; live inside the deftest below.
-(u/register-transducer! #'xf-log 1 :coll-arity? false)
+#?(:clj
+   (u/register-transducer! #'xf-log 1 :coll-arity? false))
 
-(deftest custom-transducers
-  (testing "fused with built-ins; items interleave as documented"
-    (reset! calls [])
-    (is (= [1 2] (->>$ [1 2] (xf-log :a) (xf-log :b) vec)))
-    (is (= [[:a 1] [:b 1] [:a 2] [:b 2]] @calls)))
-  (testing "a lone call without a collection arity is wrapped in sequence"
-    (is (= '(clojure.core/let
-             [$ s $ (clojure.core/sequence (xf-log :a) $)]
-              $)
-           (ex last-cfg 's '[(xf-log :a)]))))
-  (testing "a lone call with one is not"
-    (is (= [2 3] (->>$ [1 2] (map inc))))))
+#?(:clj
+   (deftest custom-transducers
+     (testing "fused with built-ins; items interleave as documented"
+       (reset! calls [])
+       (is (= [1 2] (->>$ [1 2] (xf-log :a) (xf-log :b) vec)))
+       (is (= [[:a 1] [:b 1] [:a 2] [:b 2]] @calls)))
+     (testing "a lone call without a collection arity is wrapped in sequence"
+       (is (= '(clojure.core/let
+                [$ s $ (clojure.core/sequence (xf-log :a) $)]
+                 $)
+              (ex last-cfg 's '[(xf-log :a)]))))
+     (testing "a lone call with one is not"
+       (is (= [2 3] (->>$ [1 2] (map inc)))))))
 
 (deftest some-family
   (is (nil? (some->$ nil inc)))
@@ -909,15 +936,16 @@
   (is (nil? (some->$ {:a 1} :b inc)))
   (is (= '(3) (some->>$ [1 2] (map inc) (filter odd?))))
   (is (= 2 (some->$ [1 2 3] 1)))
-  (testing "one guard in front of a fused run"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (if (clojure.core/nil? $)
-                  nil
-                  (clojure.core/sequence
-                   (clojure.core/comp (map f) (map g)) $))]
-              $)
-           (ex (assoc last-cfg :glue :some) 's '[(map f) (map g)])))))
+  #?(:clj
+     (testing "one guard in front of a fused run"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (if (clojure.core/nil? $)
+                     nil
+                     (clojure.core/sequence
+                      (clojure.core/comp (map f) (map g)) $))]
+                 $)
+              (ex (assoc last-cfg :glue :some) 's '[(map f) (map g)]))))))
 
 (deftest cond-family
   (is (= 2 (cond->$ 1 true inc false inc)))
@@ -932,13 +960,22 @@
     (is (= 3 (cond->$ 1 true inc (= 2 $) inc (= 99 $) dec))))
   (testing "numbers work in the cond family"
     (is (= :b (cond->$ [:a :b] true 1))))
-  (testing "no fusion"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (if t1 (map f $) $)
-              $ (if t2 (map g $) $)]
-              $)
-           (ex (assoc last-cfg :glue :cond) 's '[t1 (map f) t2 (map g)])))))
+  #?(:clj
+     (testing "no fusion"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (if t1 (map f $) $)
+                 $ (if t2 (map g $) $)]
+                 $)
+              (ex (assoc last-cfg :glue :cond) 's '[t1 (map f) t2 (map g)]))))))
+
+(deftest structural-forms-are-recognized-by-what-they-resolve-to
+  (testing "a qualified head"
+    (is (= 6 (+>$ 5 (u/when-lets [a 1] inc))))
+    (is (= 6 (+>$ 5 (clojure.core/when true inc)))))
+  (testing "a local with the name of a macro is an ordinary call"
+    (let [when (fn [t _ x] [t x])]
+      (is (= [:t 5] (+>>$ 5 (when :t inc)))))))
 
 (deftest structural-behaviour
   (testing "the let / if example"
@@ -1002,23 +1039,24 @@
     (is (= 1 (+>$ "abc" (condp re-find $ #"b" :>> count))))
     (is (= "abc" (+>$ "abc" (condp re-find $ #"z" :>> count))))))
 
-(deftest try-behaviour
-  (testing "body is a pipeline"
-    (is (= 13 (+>$ "12" (try (Long/parseLong) inc)))))
-  (testing "catch starts from the incoming $"
-    (is (= "bad: x"
-           (+>$ "x"
-                (try (Long/parseLong)
-                     (catch NumberFormatException e (str "bad: " $)))))))
-  (testing "an empty catch swallows the exception and keeps the value"
-    (is (= "x"
-           (+>$ "x"
-                (try (Long/parseLong)
-                     (catch NumberFormatException e))))))
-  (testing "finally runs and is left alone"
-    (let [log (atom nil)]
-      (is (= 2 (+>$ 1 (try inc (finally (reset! log $))))))
-      (is (= 1 @log)))))
+#?(:clj
+   (deftest try-behaviour
+     (testing "body is a pipeline"
+       (is (= 13 (+>$ "12" (try (Long/parseLong) inc)))))
+     (testing "catch starts from the incoming $"
+       (is (= "bad: x"
+              (+>$ "x"
+                   (try (Long/parseLong)
+                        (catch NumberFormatException e (str "bad: " $)))))))
+     (testing "an empty catch swallows the exception and keeps the value"
+       (is (= "x"
+              (+>$ "x"
+                   (try (Long/parseLong)
+                        (catch NumberFormatException e))))))
+     (testing "finally runs and is left alone"
+       (let [log (atom nil)]
+         (is (= 2 (+>$ 1 (try inc (finally (reset! log $))))))
+         (is (= 1 @log))))))
 
 (deftest combined-families
   (is (= 11 (some+>$ 5 (if true inc dec) (when true inc) (+ 4))))
@@ -1044,7 +1082,7 @@
   (testing "if-lets"
     (is (= 3 (if-lets [a 1 b 2] (+ a b) :no)))
     (is (= :no (if-lets [a 1 b nil] (+ a b) :no)))
-    (is (= :no (if-lets [a 1 b false] (+ a b) :no)))
+    (is (= :no (if-lets [a 1 b false] [a b] :no)))
     (is (= 2 (if-lets [a 1 b (inc a)] b :no)))
     (is (= [1 2] (if-lets [[x] [1] y 2] [x y] :no)))
     (is (= :yes (if-lets [] :yes :no)))
@@ -1066,106 +1104,113 @@
     (is (= :yes (when-somes [a false b 0] :yes)))
     (is (nil? (when-somes [a false b nil] :yes)))))
 
-(defn- expansion-error
-  "The message of the exception that `macroexpand-1` throws for `form`, or nil
-   if it doesn't throw. The compiler wraps what the macro throws, so the
-   message is the one of the cause, if there is one."
-  [form]
-  (try (macroexpand-1 form)
-       nil
-       (catch Exception e
-         (ex-message (or (ex-cause e) e)))))
+#?(:clj
+   (defn- expansion-error
+     "The message of the exception that `macroexpand-1` throws for `form`, or
+      nil if it doesn't throw. The compiler wraps what the macro throws, so
+      the message is the one of the cause, if there is one."
+     [form]
+     (try (macroexpand-1 form)
+          nil
+          (catch Exception e
+            (ex-message (or (ex-cause e) e))))))
 
-(deftest errors
-  (is (re-find #"Expected test/form pairs"
-               (str (expansion-error `(u/cond->$ 1 true)))))
-  (is (re-find #"Expected a test and one or two branches"
-               (str (expansion-error `(u/+>$ 1 (if true))))))
-  (is (re-find #"cond requires an even number of forms"
-               (str (expansion-error `(u/+>$ 1 (cond a))))))
-  (is (re-find #"even number of forms"
-               (str (expansion-error `(u/if-lets [a] 1 2))))))
+#?(:clj
+   (deftest errors
+     (is (re-find #"Expected test/form pairs"
+                  (str (expansion-error `(u/cond->$ 1 true)))))
+     (is (re-find #"Expected a test and one or two branches"
+                  (str (expansion-error `(u/+>$ 1 (if true))))))
+     (is (re-find #"cond requires an even number of forms"
+                  (str (expansion-error `(u/+>$ 1 (cond a))))))
+     (is (re-find #"even number of forms"
+                  (str (expansion-error `(u/if-lets [a] 1 2)))))))
 
 ;; ---------------------------------------------------------------- consumers
 
-(defn sum-all [coll]
-  (reduce + 0 coll))
+#?(:clj
+   (defn sum-all [coll]
+     (reduce + 0 coll)))
 
 ;; As with transducers, registration has to come before the first use.
-(u/register-consumer! #'sum-all 0)
+#?(:clj
+   (u/register-consumer! #'sum-all 0))
 
-(deftest consumer-expansion
-  (testing "a run is handed to the consumer that follows it"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (mapv f3 (clojure.core/eduction (map f1) (map f2) $))]
-              $)
-           (ex last-cfg 's '[(map f1) (map f2) (mapv f3)]))))
-  (testing "a single transducer is enough"
-    (is (= '(clojure.core/let
-             [$ s $ (vec (clojure.core/eduction (filter p) $))]
-              $)
-           (ex last-cfg 's '[(filter p) vec]))))
-  (testing "a consumer with nothing before it is left alone"
-    (is (= '(clojure.core/let [$ s $ (mapv f $)] $)
-           (ex last-cfg 's '[(mapv f)]))))
-  (testing "a consumer whose own arguments mention $ is not absorbed"
-    (is (= '(clojure.core/let
-             [$ s $ (map inc $) $ (into (empty $) $)]
-              $)
-           (ex last-cfg 's '[(map inc) (into (empty $) $)]))))
-  (testing "a consumer ends the run, and a new one can start after it"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (mapv g (clojure.core/eduction (map f) $))
-              $ (clojure.core/sequence (clojure.core/comp (map h) (map i)) $)]
-              $)
-           (ex last-cfg 's '[(map f) (mapv g) (map h) (map i)]))))
-  (testing "a run that starts with a step that mentions $ can be absorbed"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (vec (clojure.core/eduction
-                      (map (fn* [p1] (- p1 (first $)))) $))]
-              $)
-           (ex last-cfg 's '[(map (fn* [p1] (- p1 (first $))) $) vec]))))
-  (testing "a run with halt-when is never absorbed"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (clojure.core/sequence
-                 (clojure.core/comp (map f) (halt-when p)) $)
-              $ (vec $)]
-              $)
-           (ex last-cfg 's '[(map f) (halt-when p) vec]))))
-  (testing "the arity has to match"
-    (is (= '(clojure.core/let [$ s $ (map f $) $ (reduce g $)] $)
-           (ex last-cfg 's '[(map f) (reduce g)]))))
-  (testing "count and sort are not consumers"
-    (is (= '(clojure.core/let [$ s $ (map f $) $ (count $)] $)
-           (ex last-cfg 's '[(map f) count])))
-    (is (= '(clojure.core/let [$ s $ (map f $) $ (sort $)] $)
-           (ex last-cfg 's '[(map f) sort]))))
-  (testing "the some family keeps one guard in front of the whole thing"
-    (is (= '(clojure.core/let
-             [$ s
-              $ (if (clojure.core/nil? $)
-                  nil
-                  (vec (clojure.core/eduction (map f) $)))]
-              $)
-           (ex (assoc last-cfg :glue :some) 's '[(map f) vec]))))
-  (testing "nothing happens in thread-first or in the cond family"
-    (is (= '(clojure.core/let [$ s $ (mapv $ f)] $)
-           (ex first-cfg 's '[(mapv f)])))
-    (is (= '(clojure.core/let
-             [$ s $ (if t1 (map f $) $) $ (if t2 (vec $) $)]
-              $)
-           (ex (assoc last-cfg :glue :cond) 's '[t1 (map f) t2 vec])))))
+#?(:clj
+   (deftest consumer-expansion
+     (testing "a run is handed to the consumer that follows it"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (mapv f3 (clojure.core/eduction (map f1) (map f2) $))]
+                 $)
+              (ex last-cfg 's '[(map f1) (map f2) (mapv f3)]))))
+     (testing "a single transducer is enough"
+       (is (= '(clojure.core/let
+                [$ s $ (vec (clojure.core/eduction (filter p) $))]
+                 $)
+              (ex last-cfg 's '[(filter p) vec]))))
+     (testing "a consumer with nothing before it is left alone"
+       (is (= '(clojure.core/let [$ s $ (mapv f $)] $)
+              (ex last-cfg 's '[(mapv f)]))))
+     (testing "a consumer whose own arguments mention $ is not absorbed"
+       (is (= '(clojure.core/let
+                [$ s $ (map inc $) $ (into (empty $) $)]
+                 $)
+              (ex last-cfg 's '[(map inc) (into (empty $) $)]))))
+     (testing "a consumer ends the run, and a new one can start after it"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (mapv g (clojure.core/eduction (map f) $))
+                 $ (clojure.core/sequence
+                    (clojure.core/comp (map h) (map i)) $)]
+                 $)
+              (ex last-cfg 's '[(map f) (mapv g) (map h) (map i)]))))
+     (testing "a run that starts with a step that mentions $ can be absorbed"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (vec (clojure.core/eduction
+                         (map (fn* [p1] (- p1 (first $)))) $))]
+                 $)
+              (ex last-cfg 's '[(map (fn* [p1] (- p1 (first $))) $) vec]))))
+     (testing "a run with halt-when is never absorbed"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (clojure.core/sequence
+                    (clojure.core/comp (map f) (halt-when p)) $)
+                 $ (vec $)]
+                 $)
+              (ex last-cfg 's '[(map f) (halt-when p) vec]))))
+     (testing "the arity has to match"
+       (is (= '(clojure.core/let [$ s $ (map f $) $ (reduce g $)] $)
+              (ex last-cfg 's '[(map f) (reduce g)]))))
+     (testing "count and sort are not consumers"
+       (is (= '(clojure.core/let [$ s $ (map f $) $ (count $)] $)
+              (ex last-cfg 's '[(map f) count])))
+       (is (= '(clojure.core/let [$ s $ (map f $) $ (sort $)] $)
+              (ex last-cfg 's '[(map f) sort]))))
+     (testing "the some family keeps one guard in front of the whole thing"
+       (is (= '(clojure.core/let
+                [$ s
+                 $ (if (clojure.core/nil? $)
+                     nil
+                     (vec (clojure.core/eduction (map f) $)))]
+                 $)
+              (ex (assoc last-cfg :glue :some) 's '[(map f) vec]))))
+     (testing "nothing happens in thread-first or in the cond family"
+       (is (= '(clojure.core/let [$ s $ (mapv $ f)] $)
+              (ex first-cfg 's '[(mapv f)])))
+       (is (= '(clojure.core/let
+                [$ s $ (if t1 (map f $) $) $ (if t2 (vec $) $)]
+                 $)
+              (ex (assoc last-cfg :glue :cond) 's '[t1 (map f) t2 vec]))))))
 
-(defmacro same-as-lazy
-  "Checks that a pipeline gives the same result as the lazy `->>`, for a few
-   sources, including an empty one and nil."
-  [& steps]
-  `(doseq [src# [(range 10) [] [7] nil]]
-     (is (= (->> src# ~@steps) (->>$ src# ~@steps)) ~(pr-str steps))))
+#?(:clj
+   (defmacro same-as-lazy
+     "Checks that a pipeline gives the same result as the lazy `->>`, for a few
+      sources, including an empty one and nil."
+     [& steps]
+     `(doseq [src# [(range 10) [] [7] nil]]
+        (is (= (->> src# ~@steps) (->>$ src# ~@steps)) ~(pr-str steps)))))
 
 (deftest consumers-match-the-lazy-pipeline
   (same-as-lazy (map inc) (filter odd?) vec)
@@ -1204,13 +1249,14 @@
                     (run! #(swap! seen conj %)))))
     (is (= [1 3 5] @seen))))
 
-(defmacro runs-once
-  "Checks that a consumer reads its source once: the transducer in front of it
-   sees every item once, not twice."
-  [& consumer]
-  `(let [n# (atom 0)]
-     (->>$ (range 10) (map (fn [x#] (swap! n# inc) x#)) ~@consumer)
-     (is (= 10 @n#) ~(pr-str consumer))))
+#?(:clj
+   (defmacro runs-once
+     "Checks that a consumer reads its source once: the transducer in front of
+      it sees every item once, not twice."
+     [& consumer]
+     `(let [n# (atom 0)]
+        (->>$ (range 10) (map (fn [x#] (swap! n# inc) x#)) ~@consumer)
+        (is (= 10 @n#) ~(pr-str consumer)))))
 
 (deftest consumers-read-the-source-once
   (runs-once vec)
@@ -1233,14 +1279,44 @@
   (is (= '(2 3 4) (->>$ [3 1 2] (map inc) sort)))
   (is (= 6 (->>$ [1 5 3] (map inc) (reduce max)))))
 
-(deftest custom-consumers
-  (is (= 15 (->>$ (range 5) (map inc) sum-all)))
-  (is (= '(clojure.core/let
-           [$ s $ (sum-all (clojure.core/eduction (map f) $))]
-            $)
-         (ex last-cfg 's '[(map f) sum-all]))))
+#?(:clj
+   (deftest custom-consumers
+     (is (= 15 (->>$ (range 5) (map inc) sum-all)))
+     (is (= '(clojure.core/let
+              [$ s $ (sum-all (clojure.core/eduction (map f) $))]
+               $)
+            (ex last-cfg 's '[(map f) sum-all])))))
 
-(deftest registration-docstrings
-  (doseq [v [#'u/register-transducer! #'u/register-consumer!]]
-    (is (every? #(<= (count %) 80) (str/split-lines (:doc (meta v))))
-        (str v))))
+#?(:clj
+   (deftest registration-docstrings
+     (doseq [v [#'u/register-transducer! #'u/register-consumer!]]
+       (is (every? #(<= (count %) 80) (str/split-lines (:doc (meta v))))
+           (str v)))))
+
+(deftest short-collections-give-nil
+  (is (nil? (u/third [1 2])))
+  (is (= 1 (count (u/third #{[1] [2] [3]})))
+      "works on anything seqable, like `second`")
+  (is (nil? (u/firstv [])))
+  (is (nil? (u/random-pick {})))
+  (is (nil? (u/infinite-random-seq []))))
+
+(deftest reductionsr*-of-empty-is-nil
+  (is (nil? (u/reductionsr* + [])))
+  (is (= '(6 5 3) (u/reductionsr + [1 2 3]))))
+
+(deftest merge-nested-map-onto-value
+  (is (= {:a [1 {:b 2}]} (u/merge-nested vector {:a 1} {:a {:b 2}})))
+  (is (= {:a 1} (u/merge-nested vector {:a 1} {:a nil}))))
+
+(defrecord Pair [a b])
+
+(deftest walk-with-state-keeps-records-and-lists
+  (doseq [walk [u/postwalk-with-state u/prewalk-with-state]]
+    (let [[_ result] (walk (fn [s x] [s x]) 0 (->Pair 1 '(2 3)))]
+      (is (instance? Pair result))
+      (is (list? (:b result))))))
+
+(deftest a-local-shadows-a-registered-function
+  (let [map (fn [f coll] (mapv (comp f f) coll))]
+    (is (= [3 4] (->>$ [1 2] (map inc) (map identity))))))

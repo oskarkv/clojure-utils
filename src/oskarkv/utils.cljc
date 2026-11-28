@@ -224,14 +224,14 @@
      Options:
 
      * `:coll-arity?` (default true): `(v a1 .. an coll)` is equivalent to
-     `(sequence (v a1 .. an) coll)`. The threading macros rely on that promise:
-     they leave a lone call as written and fuse runs of calls. When it is
-     false, a lone call becomes `(sequence (v a1 .. an) $)`.
+       `(sequence (v a1 .. an) coll)`. The threading macros rely on that
+       promise: they leave a lone call as written and fuse runs of calls. When
+       it is false, a lone call becomes `(sequence (v a1 .. an) $)`.
      * `:absorbable?` (default true): the transducer behaves the same whoever
-     consumes it. Set this to false for a transducer like `halt-when`, whose
-     result replaces the result of a reduction, so that `mapv` or `into` would
-     see something other than a collection. A run that contains one is never
-     handed to a consumer (see `register-consumer!`).
+       consumes it. Set this to false for a transducer like `halt-when`, whose
+       result replaces the result of a reduction, so that `mapv` or `into` would
+       see something other than a collection. A run that contains one is never
+       handed to a consumer (see `register-consumer!`).
 
      The registry is read when a threading form is compiled, so register before
      the first use: above it in the same namespace, or in a namespace it
@@ -255,7 +255,7 @@
      a promise that the consumer:
 
      * reads `coll` once, with `reduce`, `seq` or iteration. An eduction redoes
-     its work on every traversal.
+       its work on every traversal.
      * does not need `coll` to be `counted?`, indexed, or any particular type.
      * does not return `coll` or hold on to it.
 
@@ -436,7 +436,7 @@
 
      * `test result`: the result is threaded.
      * `test :>> f`: left alone. `f` receives the value of `(pred test expr)`,
-     not `$`, and what it returns becomes the new `$`.
+       not `$`, and what it returns becomes the new `$`.
      * A last form on its own is the default, and is threaded.
      * If there is no default, `$` is added."
     [cfg clauses]
@@ -536,12 +536,12 @@
     "Rewrites a step so that it names the previous value, `$`. The first rule
      that matches wins, and the order matters:
 
-     * structural form: thread into its bodies (+ macros only). This comes
-     first so that a `$` in a binding or test doesn't make the macro treat
-     `let` or `if` as an ordinary call.
+     * structural form: thread into its bodies (+ macros only). This comes first
+       so that a `$` in a binding or test doesn't make the macro treat `let` or
+       `if` as an ordinary call.
      * integer: `(nth $ n)`. This comes before the default, which would produce
-     the uncallable `(3 $)`, and it is `nth` in both directions: `->>` must not
-     produce `(nth 3 coll)`.
+       the uncallable `(3 $)`, and it is `nth` in both directions: `->>` must
+       not produce `(nth 3 coll)`.
      * mentions `$`: used as written.
      * other list: insert `$` as first or last argument.
      * anything else: a call, `(f $)`."
@@ -681,7 +681,7 @@
      * `:pos`: `:first` or `:last`, where a plain form gets the value.
      * `:glue`: `:plain`, `:some` or `:cond`.
      * `:structural?`: whether to thread into `let`, `if`, `when`, `cond`, `try`
-     and the like.
+       and the like.
      * `:env`: the `&env` of the macro, for resolving symbols."
     [cfg init forms]
     (->> forms

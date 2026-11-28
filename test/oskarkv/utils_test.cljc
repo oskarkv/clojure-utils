@@ -1313,8 +1313,12 @@
 
 (deftest walk-with-state-keeps-records-and-lists
   (doseq [walk [u/postwalk-with-state u/prewalk-with-state]]
+    ;; The class `Pair` is not mentioned, since re-evaluating the
+    ;; `defrecord` in a REPL creates a new class, which `->Pair` uses but
+    ;; an already compiled reference to `Pair` does not.
     (let [[_ result] (walk (fn [s x] [s x]) 0 (->Pair 1 '(2 3)))]
-      (is (instance? Pair result))
+      (is (record? result))
+      (is (= (->Pair 1 '(2 3)) result))
       (is (list? (:b result))))))
 
 (deftest a-local-shadows-a-registered-function

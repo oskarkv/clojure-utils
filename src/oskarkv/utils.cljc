@@ -423,7 +423,9 @@
   (defn- case-rule
     "`(case expr test result ... default?)`. The tests are constants, so only
      the results and the default are threaded. A missing default is `$`, as for
-     `cond`. Plain `case` would throw instead."
+     `cond`. Plain `case` would throw instead. `condf` has the same shape, and
+     its tests are functions of `expr`, not of `$`, so they are left alone
+     too."
     [cfg [head expr & clauses]]
     `(~head ~expr
       ~@(thread-pairs cfg (partition 2 clauses))
@@ -481,6 +483,8 @@
      `case case-rule
      `cond cond-rule
      `condp condp-rule
+     `condp* condp-rule
+     `condf case-rule
      'do (body-rule 0)
      'if if-rule
      `if-let if-rule
@@ -767,11 +771,12 @@
             (bullet (str "Structure: " (structural-forms) " are not called with"
                          " `$`. Instead `$` is threaded into their bodies and"
                          " branches. Tests, bindings and the expressions of"
-                         " `case` and `condp` are left alone, and see the"
-                         " incoming `$`. A body is a pipeline, and a branch is"
-                         " a single step. A missing else branch, or a `cond`,"
-                         " `case` or `condp` that has no matching clause,"
-                         " leaves the value as it is. A `catch` body starts"
+                         " `case`, `condp`, `condp*` and `condf` are left"
+                         " alone, and see the incoming `$`. A body is a"
+                         " pipeline, and a branch is a single step. A missing"
+                         " else branch, or a `cond`, `case`, `condp`, `condp*`"
+                         " or `condf` that has no matching clause, leaves the"
+                         " value as it is. A `catch` body starts"
                          " from the incoming `$`, and `finally` is left"
                          " alone.")))])))))
 

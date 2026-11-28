@@ -977,6 +977,27 @@
     (let [when (fn [t _ x] [t x])]
       (is (= [:t 5] (+>>$ 5 (when :t inc)))))))
 
+(deftest condp*-and-condf-behaviour
+  (testing "condp*"
+    (is (= 6 (+>$ 5 (u/condp* < $ 10 inc 3 dec))))
+    (is (= 20 (+>$ 20 (u/condp* < $ 10 inc 3 dec))))
+    (is (= 105 (+>$ 5 (u/condp* < $ 1 inc (+ 100)))))
+    (is (= 1 (+>$ "abc" (u/condp* #(re-find %2 %1) $ #"b" :>> count)))))
+  (testing "condf"
+    (is (= 6 (+>$ 5 (u/condf $ neg? dec pos? inc))))
+    (is (= 0 (+>$ 0 (u/condf $ neg? dec pos? inc))))
+    (is (= "55" (+>$ 5 (u/condf $ pos? (str $ $) pos? inc))))
+    (is (= "5!" (+>$ 5 (u/condf $ pos? (str "!") pos? inc))))
+    (is (= "!5" (+>>$ 5 (u/condf $ pos? (str "!") pos? inc))))
+    (is (= 10 (+>$ 0 (u/condf $ neg? dec (+ 10)))))
+    (is (= [2 3] (+>>$ [1 2] (u/condf $ empty? (conj 0) seq (map inc) vec)))))
+  (testing "condf with an object that is not $"
+    (let [obj -1]
+      (is (= 4 (+>$ 5 (u/condf obj neg? dec pos? inc))))
+      (is (= "55" (+>$ 5 (u/condf obj neg? (str $ $) pos? inc))))
+      (is (= 5 (+>$ 5 (u/condf obj pos? inc))) "no match keeps the value")
+      (is (= 50 (+>$ 5 (u/condf obj pos? inc (* 10))))))))
+
 (deftest structural-behaviour
   (testing "the let / if example"
     (is (= ["2" "3"]
@@ -1032,6 +1053,7 @@
     (is (= 2 (+>$ 3 (case $ (1 2) inc (3 4) dec)))))
   (testing "condp"
     (is (= 4 (+>$ 5 (condp < $ 10 inc 3 dec))))
+    (is (= 4 (+>$ 5 (condp < 5 10 inc 3 dec))))
     (is (= 101 (+>$ 1 (condp < $ 10 inc 3 dec (+ 100)))))
     (is (= 1 (+>$ 1 (condp < $ 10 inc 3 dec))))
     (is (= 3 (+>$ 5 (condp < $ 10 (do inc inc) 3 (do dec dec))))))

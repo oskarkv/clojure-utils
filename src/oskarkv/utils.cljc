@@ -96,7 +96,7 @@
       `(let [~o ~obj]
          ~(condf-clauses o pairs)))))
 
-;;;; Specter
+;;§ Specter
 
 (deftime
   (defmacro recursive-search-path
@@ -135,7 +135,7 @@
    a nested data structure."
   (recursive-search-path [k] k s/STAY))
 
-;;;; Threading
+;;§ Threading
 
 ;;; Threading macros built on one idea: every step is rewritten so that
 ;;; the previous value is named `$` explicitly, and the whole pipeline
@@ -160,7 +160,7 @@
 ;;;
 ;;; The macros differ only in the config map they hand to `expand`.
 
-;;; Vocabulary
+;;§§ Vocabulary
 
 (deftime
   (def ^:private $sym
@@ -208,7 +208,7 @@
         (let [x (clj-resolve sym)]
           (when (and (var? x) (:macro (meta x))) x)))))
 
-  ;;; The registries
+  ;;§§ The registries
 
   (defonce ^:private transducers (atom {}))
   (defonce ^:private consumers (atom {}))
@@ -291,7 +291,7 @@
   (register-consumer! #'reduce 2)
   (register-consumer! #'transduce #{2 3})
 
-  ;;; Detecting `$`
+  ;;§§ Detecting `$`
 
   (defn- outer-args
     "For a call to one of our macros, the number of leading arguments that are
@@ -512,7 +512,7 @@
         (get structural-rules
              (if (special-symbol? head) head (resolve-name env head))))))
 
-  ;;; Phase 1: parse
+  ;;§§ Phase 1: parse
 
   (defn- parse-stages
     "Normalises the forms into stages: `{:step form}`, or `{:test test :step
@@ -525,7 +525,7 @@
           (mapv (fn [[test step]] {:test test :step step}) (partition 2 forms)))
       (mapv (fn [step] {:step step}) forms)))
 
-  ;;; Phase 2: make `$` explicit
+  ;;§§ Phase 2: make `$` explicit
 
   (defn- insert-arg
     "`(g a b)` becomes `(g $ a b)` or `(g a b $)`."
@@ -577,7 +577,7 @@
         (seq? step) (insert-arg cfg step)
         :else (list step $sym))))
 
-  ;;; Phase 3: fuse runs of transducer calls
+  ;;§§ Phase 3: fuse runs of transducer calls
 
   (defn- registered-call
     "If `step` has the form `(f arg* $)` and `registry` holds `f` with an arity
@@ -672,7 +672,7 @@
       stages
       (mapv fuse-group (group-runs (:env cfg) stages))))
 
-  ;;; Phase 4: emit
+  ;;§§ Phase 4: emit
 
   (defn- glue
     "The right-hand side of the binding of `$` for one stage."
@@ -695,7 +695,7 @@
                      ~@(mapcat #(vector $sym %) steps)]
                  ~$sym))))
 
-  ;;; The whole thing
+  ;;§§ The whole thing
 
   (defn- expand
     "Expands a threading form. `init` is the first argument of the macro and
@@ -719,7 +719,7 @@
     [cfg body]
     `(fn [~$sym] ~(expand cfg $sym body)))
 
-  ;;; The macros
+  ;;§§ The macros
 
   (defn- wrap
     "Breaks `text` into a vector of lines of at most `width` characters."
@@ -839,7 +839,7 @@
 
   (def-threaders))
 
-;;;; General
+;;§ General
 
 #?(:clj
    (defn reload-deps
@@ -2376,7 +2376,7 @@
                            [(inc i)] (map-indexed vector s2)))
                  row (map-indexed vector s1)))))))
 
-;;;; Math
+;;§ Math
 
 (defn floor
   "Returns the floor of `x` as a long."
@@ -2469,7 +2469,7 @@
 (impl/make-v-and-str-fns [normalize-by-sum-str]
   normalize-by-sum)
 
-;;;; Printing
+;;§ Printing
 
 (defalias pprint pp/pprint)
 

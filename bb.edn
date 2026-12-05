@@ -1,0 +1,12 @@
+{:paths ["src"]
+ ;; local/deps adds the :deps of deps.edn.
+ :deps
+ {local/deps {:local/root "."}}
+ :tasks
+ {test
+  {:doc "Runs the tests in babashka."
+   :extra-paths ["test"]
+   :requires ([clojure.test :as t]
+              [oskarkv.utils-test])
+   :task (let [result (t/run-tests 'oskarkv.utils-test)]
+           (System/exit (if (t/successful? result) 0 1)))}}}
